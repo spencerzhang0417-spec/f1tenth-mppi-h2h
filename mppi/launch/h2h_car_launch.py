@@ -1,0 +1,183 @@
+"""Head-to-head on the REAL CAR: MPPI + opponent tracking + follow / pass / switchback.
+
+    ros2 launch mppi h2h_car_launch.py track:=<line set>                  # hold the deadman to drive
+    ros2 launch mppi h2h_car_launch.py track:=<line set> dry_run:=true    # nothing reaches the motor
+    ros2 launch mppi h2h_car_launch.py track:=<line set> h2h:=false       # alone: the raceline, obstacles
+    ros2 launch mppi h2h_car_launch.py track:=<line set> h2h_pass:=false  # follow the car ahead, never pass
+    ros2 launch mppi h2h_car_launch.py track:=<line set> switchback:=false  # follow + pass on straights
+    ros2 launch mppi h2h_car_launch.py track:=<line set> v_max:=3.5 a_lat:=2.5
+    ros2 launch mppi h2h_car_launch.py track:=<line set> role:=defender   # this car is the one to be passed
+
+<line set> is what scripts/sb_setup_map.sh wrote for the map the particle filter is running on:
+mppi/waypoints/<line set>_raceline.csv and <line set>_raceline_apex.json (e.g. mymap_v4all).
+A raceline from another map is in another frame: the car then stands and says how far away it is.
+
+Needs, started before: the car stack (VESC, ackermann_mux on /drive, laser on /scan, /joy) and the
+particle filter with its map server (/pf/pose/odom, /map). The step-by-step way onto the track,
+from a dry run to the switchback, is in the README ("On the car").
+
+What starts here:
+    pose_fusion_node.py   /pf/pose/odom (16 Hz, 0.125 s old) + /odom + /sensors/imu/raw
+                          -> /fused/odom: the REAR AXLE's pose, now, 50 Hz
+    mppi_node.py          /fused/odom + /odom (speed) + /scan + /map + /joy -> /drive
+
+The parameters are those of car_launch.py (what ran on the car in race 2) with what the
+head-to-head layer was developed with in the simulator (h2h_sim_launch.py with latency:=true,
+which runs these same two nodes behind the car's delays), and three things that are for the car
+only: the deadman, the pose watchdog and the raceline-distance check.
+
+Different from race 2 on purpose:
+  - The pose the controller gets is the rear axle's. The particle filter gives the LASER's pose
+    (it publishes the transform map -> laser; bag wobble_1102_1939: the scan lies on the map's
+    walls to 3.8 cm with the laser AT the pose and 6.4-7.7 cm with it 0.27 m ahead of it), and
+    car_launch.py used that pose with lidar_offset 0.27: everything the scan saw was drawn 0.27 m
+    further ahead than it was. Here the fused pose is moved back to the rear axle, the point the
+    controller's model drives and the simulator's pose point, and the laser is 0.27 m ahead of it.
+  - Speed commands from the speed the car will have when the command arrives (speed_cmd_predicted),
+    the obstacle grid from the map (use_map_prior), walls not braked for (slow_ignore_walls).
+
+The pace (v_max, a_lat, a_lon) defaults to what the car has driven (car_launch.py, top speed
+lowered to 3 m/s). The simulator runs were at v_max 4, a_lat 4.3, a_lon 2.5.
+"""
+import importlib.util
+import json
+import os
+import time
+
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+# name, default, description
+ARGUMENTS = [
+    ('track', '', "line set: <track>_raceline.csv and <track>_raceline_apex.json in mppi/waypoints"),
+    ('raceline', '', "raceline csv, if not <track>_raceline.csv"),
+    ('lines', '', "line set json, if not <track>_raceline_apex.json"),
+    ('role', 'ego', "'ego' = follow / pass / switchback; 'defender' = the car to be passed: covers the "
+                    "inside of the corners (the early-apex line), slow in them, no head-to-head logic"),
+    ('dry_run', 'false', 'true: commands go to /mppi/drive_dry instead of /drive (the car does not move by itself)'),
+    ('h2h', 'true', 'false: no opponent logic at all (raceline + static obstacles)'),
+    ('h2h_pass', 'true', 'false: follow only'),
+    ('switchback', 'true', 'false: no switchback (follow, pass on straights)'),
+    ('sb_corners', '', "switchback only in these corners of the line set, e.g. 'corner2' ('' = all it has)"),
+    ('v_max', '3.0', '[m/s] top speed'),
+    ('a_lat', '1.69', '[m/s^2] cornering'),
+    ('a_lon', '2.53', '[m/s^2] accelerating / braking'),
+    ('defender_slow', '1.3', 'role:=defender: this many times slower through corners than a_lat gives'),
+    ('deadman_button', '8', 'joy button to hold while driving (8 = left trigger of the 8BitDo pad); -1 = none'),
+    ('fused_pose', 'true', 'false: the particle filter\'s pose as it is (no gyro on the car)'),
+    ('opp_box', 'true', 'the car ahead carries the 12 cm rear box; false = the laser sees its whole body'),
+    ('log', 'true', 'one csv line per control step in ~/h2h_logs (ego only)'),
+    ('params', '', 'json of mppi_node parameters that replace the ones set here, e.g. {"h2h_follow_time": 0.3}'),
+]
+
+# on top of car_launch.PARAMETERS
+H2H_CAR = {
+    'use_sim': False,
+    'speed_scale': 1.0,
+    'recovery': False,             # no backing up on its own next to another car
+    'yaw_gain': 1.0,               # bag wobble_1102_1939: the car turns 1.02 x the model's yaw rate at ~2 m/s
+    'use_map_prior': True,         # obstacle grid: the map + what the scan sees that is not on it
+    'slow_ignore_walls': True,     # slow down for obstacles, not for the walls of the map
+    'speed_cmd_predicted': True,   # speed command from the speed the car has when it arrives
+    'h2h_start_hold': 0.0,
+    # safety, car only
+    'pose_timeout': 0.25,          # [s] without a pose: speed 0
+    'max_line_dist': 1.5,          # [m] from the raceline: stand (wrong map, or no start pose)
+}
+# fused_pose:=true: the rear axle's pose, up to date
+FUSED_POSE = {
+    'odom_topic': '/fused/odom',
+    'latency_comp': 0.19,          # 0.045 control step + 0.125 steering + ~0.02 sensor age
+    'lidar_offset': 0.27,          # laser ahead of the rear axle (tf base_link -> laser)
+    'h2h_center_offset': 0.165,    # body center ahead of the rear axle
+    'h2h_pose_lag': 0.0,
+}
+FUSION_NODE = {
+    'pf_topic': '/pf/pose/odom',
+    'odom_topic': '/odom',
+    'imu_topic': '/sensors/imu/raw',
+    'lag': 0.125,
+    'lever': 0.27,                 # the particle filter's pose is the laser's
+    'out_lever': 0.0,              # publish the rear axle's
+    'pf_timeout': 0.3,             # [s] (the bag's longest gap between two poses: 0.11 s)
+}
+# fused_pose:=false: the particle filter's pose, 0.125 s old, of the laser
+PF_POSE = {
+    'odom_topic': '/pf/pose/odom',
+    'latency_comp': 0.32,
+    'lidar_offset': 0.0,
+    'h2h_center_offset': -0.105,
+    'h2h_pose_lag': 0.125,
+}
+
+
+def _car_parameters():
+    """PARAMETERS of car_launch.py"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'car_launch.py')
+    spec = importlib.util.spec_from_file_location('car_launch', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return dict(mod.PARAMETERS)
+
+
+def car_config(a):
+    """mppi_node parameters for the launch arguments `a` (name -> string)"""
+    yes = lambda k: str(a[k]).lower() == 'true'
+    if not (a['track'] or a['raceline']):
+        raise RuntimeError("h2h_car_launch.py: give track:=<line set> (see mppi/waypoints/*_raceline_apex.json)")
+    defender = a['role'] == 'defender'
+    lines = a['lines'] or (a['track'] + '_raceline_apex.json' if a['track'] else '')
+    p = _car_parameters()
+    p.update(H2H_CAR)
+    p.update(FUSED_POSE if yes('fused_pose') else PF_POSE)
+    v_max, a_lat = float(a['v_max']), float(a['a_lat'])
+    if defender:
+        a_lat /= float(a['defender_slow']) ** 2
+    p.update({
+        'waypoint_file': a['raceline'] or a['track'] + '_raceline.csv',
+        'waypoint_direction': 'keep',
+        'v_max': v_max, 'a_lat': a_lat, 'a_lon': float(a['a_lon']),
+        'v_min': min(float(p['v_min']), 0.6 * v_max),
+        'max_speed': v_max + 0.5,      # MPPI's cap: above the reference, or the reference is clipped to it
+        'deadman_button': int(a['deadman_button']),
+        'drive_topic': '/mppi/drive_dry' if yes('dry_run') else '/drive',
+        'h2h': yes('h2h') and not defender,
+        'h2h_pass': yes('h2h_pass'),
+        'h2h_box': yes('opp_box'),
+        'h2h_lines': lines if yes('switchback') and not defender else '',
+        'h2h_sb_corners': a['sb_corners'],
+        'h2h_log': '',
+    })
+    if defender:
+        p.update({'line_set': lines, 'line_key': 'defend'})
+    elif yes('log') and p['h2h']:
+        log_dir = os.path.expanduser('~/h2h_logs')
+        os.makedirs(log_dir, exist_ok=True)
+        p['h2h_log'] = os.path.join(log_dir, time.strftime('h2h_%Y%m%d_%H%M%S.csv'))
+    p.update(json.loads(a['params'] or '{}'))
+    return p
+
+
+def car_nodes(a, remappings=None, extra=None, fusion_extra=None):
+    """the nodes that run on the car. The simulator's launch file (car_stack:=true) starts the
+    same ones with the car's topics remapped to the simulated ones and `extra` parameters."""
+    p = car_config(a)
+    p.update(extra or {})
+    nodes = []
+    if str(a['fused_pose']).lower() == 'true':
+        nodes.append(Node(package='mppi', executable='pose_fusion_node.py', output='screen',
+                          parameters=[dict(FUSION_NODE, **(fusion_extra or {}))], remappings=remappings or []))
+    nodes.append(Node(package='mppi', executable='mppi_node.py', output='screen',
+                      parameters=[p], remappings=remappings or []))
+    return nodes
+
+
+def _setup(context):
+    return car_nodes({name: LaunchConfiguration(name).perform(context) for name, _, _ in ARGUMENTS})
+
+
+def generate_launch_description():
+    return LaunchDescription([DeclareLaunchArgument(name, default_value=default, description=text)
+                              for name, default, text in ARGUMENTS] + [OpaqueFunction(function=_setup)])

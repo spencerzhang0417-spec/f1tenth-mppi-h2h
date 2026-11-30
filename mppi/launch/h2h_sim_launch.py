@@ -9,6 +9,7 @@
     ros2 launch mppi h2h_sim_launch.py latency:=false        # ideal simulator, no delays
     ros2 launch mppi h2h_sim_launch.py fused_pose:=false     # controller on the late particle-filter pose
     ros2 launch mppi h2h_sim_launch.py raceline:=race2_raceline_opt.csv pace:=race
+    ros2 launch mppi h2h_sim_launch.py car_stack:=true       # the ego exactly as h2h_car_launch.py starts it
 
 Switchback test: two equal cars (same controller, same pace), the opponent on the early-apex
 line (covers the inside of every corner), the ego 1.5 m behind it with the late-apex line:
@@ -23,6 +24,13 @@ drift apart) with only what the simulator forces changed: topics, the map-frame 
 lidar position. latency_node.py puts the car's delays (old pose, slow control rate, actuation
 lag) between the simulator and the controller, so the car's latency compensation stays as it is;
 with latency:=false the delays and the compensation are both off.
+
+car_stack:=true is the rehearsal for the car: the ego is the node set and the parameters of
+h2h_car_launch.py, unchanged, with the car's topic names remapped to the simulated car behind
+latency_node.py (/pf/pose/odom = the LASER's pose, late; /odom = speed; /sensors/imu/raw in
+deg/s; /scan; /joy with the deadman held; /drive). `car_args` are that file's launch arguments
+as json, e.g. car_args:='{"v_max": "3.0", "role": "ego"}'; raceline, switchback, sb_corners, h2h,
+h2h_pass and box are passed on; car_params / ego_params still come last.
 """
 import importlib.util
 import json
@@ -35,7 +43,7 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -88,16 +96,56 @@ NO_LATENCY = {
 }
 
 
-def _car_parameters():
-    """PARAMETERS of car_launch.py, the configuration that ran on the car"""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'car_launch.py')
-    spec = importlib.util.spec_from_file_location('car_launch', path)
+def _load(name):
+    """a launch file next to this one, as a module"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    spec = importlib.util.spec_from_file_location(name[:-3], path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return dict(mod.PARAMETERS)
+    return mod
 
 
-def _start_config(share, raceline, start_s, gap, n):
+def _car_parameters():
+    """PARAMETERS of car_launch.py, the configuration that ran on the car"""
+    return dict(_load('car_launch.py').PARAMETERS)
+
+
+# car_stack:=true: the car's topics -> the simulated car behind latency_node.py
+CAR_TOPICS = [('/scan', '/sim_delayed/scan'), ('/odom', '/sim/vesc_odom'), ('/sensors/imu/raw', '/sim/imu'),
+              ('/pf/pose/odom', '/sim_delayed/odom'), ('/drive', '/mppi/drive')]
+
+
+def _car_stack(lc, n, h2h, start_time):
+    """the ego as on the car: the nodes of h2h_car_launch.py + what stands in for the car around them"""
+    car = _load('h2h_car_launch.py')
+    box = lc('box') == 'true' and n > 1
+    a = {name: default for name, default, _ in car.ARGUMENTS}
+    a.update({'raceline': lc('raceline'), 'lines': lc('switchback'), 'switchback': 'true' if lc('switchback') else 'false',
+              'sb_corners': lc('sb_corners'), 'h2h': 'true' if h2h else 'false', 'h2h_pass': lc('h2h_pass'),
+              'opp_box': 'true' if box else 'false', 'log': 'false'})
+    a.update({k: str(v) for k, v in json.loads(lc('car_args') or '{}').items()})
+    extra = {'h2h_start_hold': 0.0 if start_time else 4.0, 'start_time': start_time, 'h2h_log': lc('h2h_log'),
+             'visualize': lc('visualize') == 'true'}
+    extra.update(json.loads(lc('car_params') or '{}'))
+    extra.update(json.loads(lc('ego_params') or '{}'))
+    # (22 poses per second: what the car's computer gets through, see FUSION_NODE)
+    nodes = car.car_nodes(a, remappings=CAR_TOPICS, extra=extra,
+                          fusion_extra=dict({'rate': FUSION_NODE['rate']}, **json.loads(lc('fusion_params') or '{}')))
+    if box:
+        nodes.append(Node(package='mppi', executable='scan_box_node.py', output='screen', parameters=[{
+            'opp_odom_topics': [f'/opp_racecar{"" if i == 1 else i}/odom' for i in range(1, n)]}]))
+    nodes.append(Node(package='mppi', executable='latency_node.py', output='screen',
+                      parameters=[dict({'scan_in': '/scan_box' if box else '/scan', 'pose_lever': 0.27},
+                                       **json.loads(lc('latency_params') or '{}'))]))
+    if lc('fake_joy') == 'true' and int(a['deadman_button']) >= 0:
+        buttons = [0] * (int(a['deadman_button']) + 1)
+        buttons[-1] = 1
+        nodes.append(ExecuteProcess(cmd=['ros2', 'topic', 'pub', '-r', '20', '/joy', 'sensor_msgs/msg/Joy',
+                                         '{buttons: %s}' % buttons], output='log'))
+    return nodes
+
+
+def _start_config(share, raceline, start_s, gap, n, mu=0.0):
     """sim config with the cars lined up on the raceline: the ego at station start_s, every
     opponent `gap` m further along. Returns the path of a temporary yaml."""
     with open(os.path.join(share, 'config', 'sim_race2.yaml')) as f:
@@ -106,6 +154,8 @@ def _start_config(share, raceline, start_s, gap, n):
     xy_c = np.vstack([xy, xy[:1]])
     s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy_c, axis=0).T))]
     p = cfg['bridge']['ros__parameters']
+    if mu > 0.0:
+        p['mu'] = float(mu)     # tire friction of the simulated cars (the bridge's default: 1.05)
     for i in range(n):
         si = (start_s + i * gap) % s[-1]
         x, y = np.interp(si, s, xy_c[:, 0]), np.interp(si, s, xy_c[:, 1])
@@ -133,7 +183,8 @@ def _setup(context):
     # sync_start: every car stands until the same instant, this many seconds from now
     start_time = time.time() + float(lc('sync_start')) if lc('sync_start') else 0.0
     if lc('start_gap'):
-        config = _start_config(share, raceline, float(lc('start_s')), float(lc('start_gap')), n)
+        config = _start_config(share, raceline, float(lc('start_s')), float(lc('start_gap')), n,
+                               mu=float(lc('sim_mu') or 0.0))
 
     sim = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
@@ -146,7 +197,9 @@ def _setup(context):
         }.items())
 
     nodes = [sim]
-    if run_ego:
+    if run_ego and lc('car_stack') == 'true':
+        nodes += _car_stack(lc, n, h2h, start_time)
+    elif run_ego:
         ego = _car_parameters()
         ego.update(SIM_OVERRIDES)
         ego['waypoint_file'] = LaunchConfiguration('raceline').perform(context)
@@ -204,6 +257,7 @@ def _setup(context):
             if pace == 'race':
                 opp.update(RACE_PACE)
             opp.update(json.loads(lc('car_params') or '{}'))
+            opp.update(json.loads(lc('opp_params') or '{}'))   # the opponents only
             if lc('opp_slow_zone'):
                 opp['slow_zone'] = [float(q) for q in lc('opp_slow_zone').split(',')]
             opp.update({'line_set': lc('opp_line_set'), 'line_key': 'defend', 'line_corners': lc('opp_line_corners'),
@@ -266,6 +320,10 @@ def generate_launch_description():
         DeclareLaunchArgument('car_params', default_value='',
                               description='json of mppi_node parameters for the ego AND mppi opponents, e.g. {"a_lat": 5.5}'),
         DeclareLaunchArgument('ego_params', default_value='', description='the same, for the ego only'),
+        DeclareLaunchArgument('sim_mu', default_value='',
+                              description="tire friction coefficient of the simulated cars ('' = the simulator's 1.05; needs start_gap)"),
+        DeclareLaunchArgument('opp_params', default_value='',
+                              description='the same, for mppi opponents only, e.g. {"a_lat": 9.0}: a car that overdrives its corners'),
         DeclareLaunchArgument('sb_corners', default_value='', description="switchback only in these corners, e.g. 'corner2'"),
         DeclareLaunchArgument('sb_commit', default_value='false', description='true: a started switchback is never given up'),
         DeclareLaunchArgument('latency', default_value='true',
@@ -277,6 +335,11 @@ def generate_launch_description():
         DeclareLaunchArgument('h2h_pass', default_value='true', description='false: follow only'),
         DeclareLaunchArgument('h2h_log', default_value='', description='csv path: one line per control step'),
         DeclareLaunchArgument('open_foxglove', default_value='false'),
+        DeclareLaunchArgument('car_stack', default_value='false',
+                              description='true: the ego is h2h_car_launch.py as it runs on the car (always with the delays)'),
+        DeclareLaunchArgument('car_args', default_value='', description='json: launch arguments of h2h_car_launch.py'),
+        DeclareLaunchArgument('fake_joy', default_value='true',
+                              description='car_stack: a /joy with the deadman button held (false: publish it yourself)'),
         DeclareLaunchArgument('latency_params', default_value='',
                               description='json: parameters of latency_node.py, e.g. {"actuation_delay": 0.0}'),
         DeclareLaunchArgument('fusion_params', default_value='',

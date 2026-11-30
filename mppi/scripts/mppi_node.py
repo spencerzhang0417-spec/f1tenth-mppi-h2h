@@ -36,7 +36,7 @@ from nav_msgs.msg import Odometry, OccupancyGrid
 from geometry_msgs.msg import Point
 from std_msgs.msg import ColorRGBA, Float64
 from visualization_msgs.msg import Marker, MarkerArray
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Joy, LaserScan
 from scipy.ndimage import distance_transform_edt
 
 # added: keep compiled programs on disk, so a restart with the same config loads the warm-up
@@ -1200,6 +1200,29 @@ class MPPI(Node):
         if not self.use_sim:
             self.speed_sub = self.create_subscription(
                 Odometry, self.get_parameter('speed_topic').value, self.speed_callback, qos)
+        # ---- added: safety on the real car. All off by default (simulator, autograder: unchanged) ----
+        # deadman: the car only drives while this joy button is held (8 = left trigger on the car's
+        # 8BitDo pad, as follow_node). Released, or no /joy message for deadman_timeout: speed 0.
+        # The car's ackermann_mux passes /drive without any button, so this is the only one.
+        self.declare_parameter('deadman_button', -1)    # -1 = no deadman
+        self.declare_parameter('joy_topic', '/joy')
+        self.declare_parameter('deadman_timeout', 0.3)  # [s]
+        # no pose for this long while driving -> speed 0 is sent until poses come again (0 = off).
+        # Without it the last command stays in force when the localization stops.
+        self.declare_parameter('pose_timeout', 0.0)     # [s]
+        # stand still while the pose is further than this from the raceline (0 = off): a raceline
+        # made on another map, or a particle filter that has not been given its start pose
+        self.declare_parameter('max_line_dist', 0.0)    # [m]
+        self.joy = None           # (time.monotonic() of the newest /joy, deadman button held)
+        self.hold_why = ''        # why the car is held at speed 0 right now ('' = it may drive)
+        self.pose_lost = False
+        self.last_done = None     # time.perf_counter() when the last command was sent
+        if int(self.get_parameter('deadman_button').value) >= 0:
+            self.joy_sub = self.create_subscription(Joy, self.get_parameter('joy_topic').value, self.joy_callback, 10)
+            self.get_logger().info(f'deadman: hold joy button {self.get_parameter("deadman_button").value} '
+                                   f'({self.get_parameter("joy_topic").value}) to drive')
+        if float(self.get_parameter('pose_timeout').value) > 0.0:
+            self.watchdog_timer = self.create_timer(0.1, self.watchdog)
 
         self.config = MPPIConfig()
         self.U = jnp.zeros((self.config.H, self.config.NU))  # mean control sequence
@@ -1379,9 +1402,18 @@ class MPPI(Node):
         # (2.1 m), which is what the 0.3 s of delay on the real car needs: raise it again there
         self.declare_parameter('h2h_follow_gap', 0.3)
         self.declare_parameter('h2h_follow_time', 0.2)
+        # SWITCHBACK before the turn-in: a second body this far [m] on the inside of the defender
+        self.declare_parameter('h2h_sb_block', 0.45)
         # how early the ego brakes behind a car: the deceleration it counts on [m/s^2] and its
         # reaction time [s] (pose age + control step + actuation). The defaults are for the car's
-        # 0.3 s of delay; without delay they keep the ego 3 m behind a car of its own speed
+        # 0.3 s of delay; without delay they keep the ego 3 m behind a car of its own speed.
+        # (1.0 is under half of what the car brakes with, and through a corner behind a car that
+        # is slow there this term holds the ego 1.9-2.1 m back, where the same car without delays
+        # is at 1.3-1.5 m. Tried with delays, 2026-11-29: 2.0 gives 1.6 m and no contact in 86
+        # laps of the race map and 64 passes in Levine, and no pass on the race map that 1.0 does
+        # not give. But behind a car as fast as itself the ego then reaches the next switchback
+        # corner 1 m closer and 1 m/s faster, and in 6 of 8 runs was 0.06-0.23 m off that car's
+        # rear corner at the apex. Left at 1.0.)
         self.declare_parameter('h2h_follow_decel', 1.0)
         self.declare_parameter('h2h_pass_margin', 0.5)   # [m] soft margin to the car being passed
         # > 0: corners are judged by the speed driven there (side by side behind slow cars, moving
@@ -1476,8 +1508,17 @@ class MPPI(Node):
                     dt = seg / np.maximum(0.5 * (w[:, 3] + np.roll(w[:, 3], -1)), 1e-3)
                     return np.r_[0.0, np.cumsum(dt)[:-1]], float(dt.sum())
                 (t_att, T_att), (t_def, T_def) = lap_clock(self.h2h_attack_wps), lap_clock(def_wps)
+                def def_profile(slow, _w=def_wps.copy()):
+                    # the defender's line for a car that takes corners `slow` times slower
+                    _w[:, 3] = lines_lib.speed_profile(_w[:, :2], a_lat=opts['a_lat'] / slow ** 2, a_lon=opts['a_lon'],
+                                                       v_min=opts['v_min'] / slow, v_max=opts['v_max'])
+                    t, T = lap_clock(_w)
+                    return _w[:, 3].copy(), (np.roll(t, -1) - t) % T
                 self.h2h_sb_model = dict(d_att=d_att, d_def=d_def, v_att=self.h2h_attack_wps[:, 3].copy(),
-                                         v_def=def_wps[:, 3], t_att=t_att, t_def=t_def, T_att=T_att, T_def=T_def)
+                                         v_def=def_wps[:, 3], t_att=t_att, t_def=t_def, T_att=T_att, T_def=T_def,
+                                         profile=def_profile)
+                # (all of them now, 5 % apart: 0.2 s here instead of 10 ms each in the middle of a corner)
+                self.h2h_sb_model['profiles'] = {g: def_profile(g / 20.0) for g in range(20, 37)}
                 only = [c for c in str(gp('h2h_sb_corners')).split(',') if c]
                 sb_corners = [c for c in ls['corners'] if not only or c['name'] in only]
                 weak = [c for c in sb_corners if c.get('gain_m', np.inf) < float(gp('h2h_sb_min_gain'))]
@@ -1513,7 +1554,7 @@ class MPPI(Node):
             if gp('h2h_log'):
                 self.h2h_log = open(gp('h2h_log'), 'w')
                 self.h2h_log.write('t,state,side,s_e,d_e,v_e,gap,d_opp,v_opp,v_cap,d_pass,n_moving,a_cmd,steer_cmd,dt_trk,'
-                                   'f_slow,v_ref0,v_refH,f_obs,narrow_d\n')
+                                   'f_slow,v_ref0,v_refH,f_obs,narrow_d,sb_lead,sb_slow,corner_slow,sb_early,sb_te,sb_to,sb_sc,d_ref\n')
             self.get_logger().info(f'head-to-head ON: waiting for {gp("h2h_map_topic")}; '
                                    f'pass {"on" if gp("h2h_pass") else "off"}, '
                                    f'opp radius {cfg.OPP_RADIUS} / margin {cfg.OPP_MARGIN} m')
@@ -1648,6 +1689,12 @@ class MPPI(Node):
             scan, opp_pred, v_cap, wps_h2h = self.h2h_step(scan, p.x, p.y, yaw, v, t_pose, lat)
         if time.time() < self.start_time:
             v_cap = 0.0
+        hold = self.hold_reason(p.x, p.y)   # added: deadman released / pose far from the raceline
+        if hold != self.hold_why:
+            self.get_logger().warn(f'holding at speed 0: {hold}' if hold else 'released: driving')
+            self.hold_why = hold
+        if hold:
+            v_cap = 0.0
         if scan is not None and self.get_parameter('slow_near_obstacles').value:
             r_slow = scan[0]
             if self.h2h_frame is not None and self.h2h_frame.wall_dist is not None \
@@ -1681,7 +1728,14 @@ class MPPI(Node):
             v_narrow = np.sqrt(float(self.get_parameter('narrow_speed').value) ** 2
                                + 2.0 * float(self.get_parameter('narrow_decel').value) * max(d, 0.0))
             i_car = int(np.argmin(np.hypot(self.waypoints[:, 0] - p.x, self.waypoints[:, 1] - p.y)))
-            f_slow = min(f_slow, v_narrow / max(float(self.waypoints[i_car, 3]), 0.1))
+            # (head-to-head) ... unless the narrow point is BEHIND a moving car ahead: what the
+            # scan cannot see past that car is not a gap between obstacles. (Levine, 40 passes
+            # behind a car: 389 steps with a narrow gap, every one of them beyond that car, none
+            # on the same stretches without a car ahead; each took 15-25 % off the reference
+            # speeds for a step or two.) The car itself is the tactician's to follow or pass.
+            gap_h2h = self.h2h_tac.gap if self.h2h else np.nan
+            if not (np.isfinite(gap_h2h) and gap_h2h > 0.0 and self.narrow_d > gap_h2h - 0.5):
+                f_slow = min(f_slow, v_narrow / max(float(self.waypoints[i_car, 3]), 0.1))
         wps = self.waypoints if wps_h2h is None else wps_h2h  # PASS: the line next to the opponent
         t_a = time.perf_counter()
         # v_cap (following a car) is a speed, not a factor: a factor taken at the car's own waypoint
@@ -1850,7 +1904,10 @@ class MPPI(Node):
                                                f'-> backing up for {self.recover_until - t:.1f} s')
                 else:
                     self.stuck_at, self.stuck_since = (p.x, p.y), t   # moved on, or standing on purpose
+        if hold:   # added: whatever was planned (the reference speed is already 0: v_cap above)
+            drive.drive.speed = 0.0
         self.drive_pub.publish(drive)
+        self.last_done = time.perf_counter()   # for the pose watchdog
         self.last_cmd = (a0, delta0)
         self.cmd_hist.append((time.monotonic(), a0, delta0))
         t_e = time.perf_counter()
@@ -1923,6 +1980,48 @@ class MPPI(Node):
         self.last_bent_path = np.c_[path[:, 0] - o_path * np.sin(path[:, 2]),
                                     path[:, 1] + o_path * np.cos(path[:, 2])]
         return out
+
+    def joy_callback(self, msg):
+        """added (deadman): is the button held in the newest /joy message"""
+        b = int(self.get_parameter('deadman_button').value)
+        self.joy = (time.monotonic(), 0 <= b < len(msg.buttons) and msg.buttons[b] == 1)
+
+    def hold_reason(self, px, py):
+        """added: why the car must stand right now ('' = it may drive)"""
+        if int(self.get_parameter('deadman_button').value) >= 0:
+            if self.joy is None:
+                return f'no {self.get_parameter("joy_topic").value} message yet (deadman)'
+            if time.monotonic() - self.joy[0] > float(self.get_parameter('deadman_timeout').value):
+                return f'{self.get_parameter("joy_topic").value} stopped (deadman)'
+            if not self.joy[1]:
+                return 'deadman button not held'
+        far = float(self.get_parameter('max_line_dist').value)
+        if far > 0.0:
+            d = float(np.hypot(self.waypoints[:, 0] - px, self.waypoints[:, 1] - py).min())
+            if d > far:
+                return (f'the pose is {d:.1f} m from the raceline (limit {far:.1f} m): wrong map / raceline, '
+                        f'or the localization has no start pose')
+        return ''
+
+    def watchdog(self):
+        """added (pose_timeout): poses stopped coming while the node was driving -> speed 0"""
+        if self.last_done is None:
+            return
+        # (since the last command went out, not since the last pose came in: after a slow step
+        # this timer runs before the next pose that is already waiting)
+        age = time.perf_counter() - self.last_done
+        lost = age > float(self.get_parameter('pose_timeout').value)
+        if lost:
+            drive = AckermannDriveStamped()
+            drive.header.stamp = self.get_clock().now().to_msg()
+            drive.header.frame_id = 'ego_racecar/base_link' if self.use_sim else 'base_link'
+            self.drive_pub.publish(drive)   # speed 0, wheels straight
+        if lost != self.pose_lost:
+            self.pose_lost = lost
+            if lost:
+                self.get_logger().error(f'no pose on {self.get_parameter("odom_topic").value} for {age:.2f} s: sending speed 0')
+            else:
+                self.get_logger().warn('poses are back')
 
     def restart_callback(self, msg):
         """added: the simulator has put the cars back on their start poses: stand until the given
@@ -2015,7 +2114,8 @@ class MPPI(Node):
             shift = (0.0, 0.0)
         else:
             shift = (px - self.h2h_scan_pose[0], py - self.h2h_scan_pose[1])
-        masked = h2h_lib.OpponentTracker.mask_scan(ranges, angles, lx, ly, yaw, moving, shift=shift)
+        masked = h2h_lib.OpponentTracker.mask_scan(ranges, angles, lx, ly, yaw, moving, shift=shift,
+                                                   wall=frame.clearance if frame.wall_dist is not None else None)
         # the plan starts `lat` s after the pose (latency compensation): so do the predictions
         # (tried and removed: phantom copies beside a followed car, to make it "as wide as the track".
         # In a hairpin they sit across the U next to the ego's own path, and a cost per step spent
@@ -2060,10 +2160,28 @@ class MPPI(Node):
         if sd is not None and tac.target in cars[:cfg.OPP_MAX]:
             k = cars.index(tac.target)
             opp[k, :, 0], opp[k, :, 1], opp[k, :, 2] = frame.pose(sd[0], sd[1])
+        if tac.sb_block and tac.target in cars[:cfg.OPP_MAX] and len(cars) < cfg.OPP_MAX:
+            # SWITCHBACK before the turn-in: the inside of the defender is closed. A second body
+            # next to it on that side, in a row of the cost that is not in use.
+            k, tr = cars.index(tac.target), tac.target
+            s_b, d_b = sd if sd is not None else (tr.s + tr.vs * t_ahead, tr.d + tr.vd * np.minimum(t_ahead, 0.5))
+            # ... while the defender is before its apex. After it that side is the cut-back: the
+            # body there, 1 s ahead in the plan, stood in the way out of the corner, and the ego
+            # braked at the turn-in (1.8 m/s through an apex good for 2.5).
+            pre = np.asarray(frame.wrap(np.asarray(s_b) - (tac.corner['s_apex'] - 0.5))) < 0.0
+            if pre.any():
+                x_b, y_b, yaw_b = frame.pose(s_b, d_b + tac.corner['inside'] * float(self.get_parameter('h2h_sb_block').value))
+                opp[len(cars), :, 0] = np.where(pre, x_b, opp[len(cars), :, 0])
+                opp[len(cars), :, 1] = np.where(pre, y_b, opp[len(cars), :, 1])
+                opp[len(cars), :, 2] = np.where(pre, yaw_b, opp[len(cars), :, 2])
+                opp[len(cars), :, 3] = opp[k, :, 3]
         wps = None
+        lane_line = False
+        self.h2h_dref = 0.0
         if tac.state == tac.SWITCHBACK:
             wps = self.h2h_attack_wps   # index-aligned with the raceline: just another line
             o = tac.sb_offsets(self.h2h_attack_d, s_e, d_e, v)
+            self.h2h_dref = float((self.h2h_attack_d if o is None else o)[int(s_e / frame.ds) % frame.n])
             if o is not None:
                 # the cut-back: the late-apex line, further in where the defender is next to it
                 wps = self.waypoints.copy()
@@ -2071,7 +2189,12 @@ class MPPI(Node):
                 wps[:, 1] += o * np.cos(wps[:, 2])
                 wps[:, 2] = np.arctan2(np.roll(wps[:, 1], -1) - np.roll(wps[:, 1], 1),
                                        np.roll(wps[:, 0], -1) - np.roll(wps[:, 0], 1))
-                wps[:, 3] = cfg.MAX_SPEED   # its own corner speeds (below), not the raceline's
+                # ... at the late-apex line's speeds. (With a speed profile of its own, made every
+                # step from where the car is, the lane was 0.4-0.6 m/s slower out of the corner
+                # than the line it follows within 0.3 m: the ego left the corner slower than
+                # the car it was cutting under.)
+                wps[:, 3] = self.h2h_attack_wps[:, 3]
+                lane_line = True
         elif tac.state == tac.PASS:
             # the raceline shifted sideways around where the opponent will be when the ego gets there
             s_wp = np.arange(frame.n) * frame.ds
@@ -2115,7 +2238,7 @@ class MPPI(Node):
                 wps[:, 1] += o * np.cos(wps[:, 2])
                 wps[:, 2] = np.arctan2(np.roll(wps[:, 1], -1) - np.roll(wps[:, 1], 1),
                                        np.roll(wps[:, 0], -1) - np.roll(wps[:, 0], 1))
-        if wps is not None and wps is not self.h2h_attack_wps:
+        if wps is not None and wps is not self.h2h_attack_wps and not lane_line:
             # a shifted line has its own bends (where it leaves and rejoins the raceline): give it
             # its own corner speeds, and never more than the raceline's at the same place. With the
             # raceline's speeds copied over, the car arrived at a bend on the passing line too fast.
@@ -2127,7 +2250,9 @@ class MPPI(Node):
                 f'{t_pose:.3f},{tac.state},{tac.side},{s_e:.2f},{d_e:.2f},{v:.2f},{tac.gap:.2f},'
                 f'{tr.d if tr else np.nan:.2f},{tr.vs if tr else np.nan:.2f},{tac.v_cap:.2f},'
                 f'{tac.d_pass:.2f},{len(moving)},{self.last_cmd[0]:.2f},{self.last_cmd[1]:.3f},{dt_trk:.3f},'
-                + '{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}\n'.format(*getattr(self, 'h2h_dbg', (1.0, 0.0, 0.0, 1.0, -1.0))))  # of the last step
+                + '{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}'.format(*getattr(self, 'h2h_dbg', (1.0, 0.0, 0.0, 1.0, -1.0)))  # of the last step
+                + f',{tac.sb_lead:.2f},{tac.sb_slow:.2f},{tac.cs_use if tac.cs_use is not None else np.nan:.3f}'
+                + ',{:.2f},{:.2f},{:.2f},{:.1f}'.format(tac.sb_dbg[0], tac.sb_dbg[1], tac.sb_vin, tac.sb_dbg[3]) + f',{getattr(self, "h2h_dref", 0.0):.2f}\n')
         now = time.monotonic()
         if now - self.h2h_pub_t > 0.05:  # 20 Hz: markers for the viewer, the nearest car as odometry
             self.h2h_pub_t = now

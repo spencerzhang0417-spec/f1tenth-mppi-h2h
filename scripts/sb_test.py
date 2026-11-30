@@ -61,6 +61,12 @@ def run_case(track, corner, opp, args, tag, extra):
            'pace:=race', 'latency:=false', 'opp_controller:=mppi', f'switchback:={lset}_raceline_apex.json',
            f'sb_corners:={corner["name"]}', 'h2h_pass:=false', f'start_s:={start_s:.2f}', f'start_gap:={args.gap}',
            f'sync_start:={args.sync}', f'opp_start_delay:={args.opp_delay}', f'h2h_log:={log_csv}']
+    if args.opp_params:
+        cmd.append('opp_params:=' + args.opp_params)
+    if args.mu > 0.0:
+        cmd.append(f'sim_mu:={args.mu}')
+    if args.opp_pace != 1.0:
+        cmd += ['opp_speed_scale_set:=true', f'opp_speed_scale:={args.opp_pace}']
     if args.opp_straight < 1.0:
         # until where a car on the defender's line starts to brake for the corner
         cmd.append(f'opp_slow_zone:={start_s:.1f},{(corner["s_apex"] - 9.0) % L:.1f},{args.opp_straight}')
@@ -144,6 +150,12 @@ def run_case(track, corner, opp, args, tag, extra):
                    min_dist=round(float(a[:, 6].min()), 2),
                    # the rule book's overtake: half a car length in front
                    overtook=bool(a[-1, 3] < -0.5 * CAR_LENGTH), run_time=round(float(a[-1, 0] - a[0, 0]), 1))
+        # where the ego got half a car in front for good: distance past the apex of the raceline
+        ahead = a[:, 3] < -0.5 * CAR_LENGTH
+        if ahead[-1]:
+            k = len(a) - 1 - int(np.argmin(ahead[::-1]))            # last row that is not ahead
+            d_apex = (corner['s_apex'] - start_s) % L
+            res['passed_after_apex'] = round(float(prog[min(k + 1, len(a) - 1)] - d_apex), 1)
     # the ego's own account
     states, s_first, s_last, n_rows = [], None, None, 0
     if log_csv.exists():
@@ -183,6 +195,10 @@ def main():
     ap.add_argument('--repeat', type=int, default=1)
     ap.add_argument('--gap', type=float, default=3.0, help='[m] the ego starts this far behind (center to center)')
     ap.add_argument('--opp-delay', type=float, default=0.8, help='[s] the car ahead sets off this much later')
+    ap.add_argument('--mu', type=float, default=0.0, help="tire friction of the simulated cars (0 = the simulator's 1.05)")
+    ap.add_argument('--opp-pace', type=float, default=1.0,
+                    help="the car ahead drives its whole lap at this fraction of the pace (1 = an equal car)")
+    ap.add_argument('--opp-params', default='', help='json: node parameters for the car ahead only, e.g. {"a_lat": 9.0}')
     ap.add_argument('--opp-straight', type=float, default=0.85,
                     help="the car ahead drives the approach straight at this fraction of its speed (1 = equal everywhere)")
     ap.add_argument('--approach', type=float, default=13.0,
@@ -226,6 +242,7 @@ def main():
                     print(f'{tag:38s} {r["verdict"]:18s} trigger {str(r["triggered"]):5s} '
                           + (f'gap {r["gap_decide"]:+.2f} -> {r["gap_corner_end"]:+.2f} -> {r["gap_final"]:+.2f} m, '
                              f'closest {r["min_dist"]:.2f} m, contacts {r["ego_collisions"]}/{r["opp_collisions"]}'
+                             + (f', in front {r["passed_after_apex"]:+.1f} m after the apex' if 'passed_after_apex' in r else '')
                              if 'gap_final' in r else 'no data'), flush=True)
                     (args.out / f'{args.track}_results.json').write_text(json.dumps(results, indent=1))
     print(f'\n(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the '

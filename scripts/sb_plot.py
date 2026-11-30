@@ -8,6 +8,7 @@ and the attacker's planned lines (thin orange / blue), and the driven paths (thi
 cars drawn every 0.5 s; equal numbers are the same instant.
 """
 import json
+import re
 import pathlib
 import sys
 
@@ -34,8 +35,8 @@ def car(dr, P, x, y, yaw, col, label):
 def plot(npy):
     npy = pathlib.Path(npy)
     a = np.load(npy)
-    track = '_'.join(npy.stem.split('_')[:2])
-    lset = '_'.join(npy.stem.split('_')[:3])      # <track>_v<top speed>
+    lset = re.match(r'(.*?_v\d+)_', npy.stem).group(1)      # <track>_v<top speed>
+    track = lset.rsplit('_v', 1)[0]
     root = HERE.parent / 'mppi'
     free, res, org = load_map(root / 'maps' / f'{track}.yaml')
     xy = lines.resample_closed(np.loadtxt(root / 'waypoints' / f'{lset}_raceline.csv', delimiter=',', comments='#', ndmin=2)[:, :2])

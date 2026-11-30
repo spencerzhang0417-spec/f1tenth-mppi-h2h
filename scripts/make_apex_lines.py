@@ -139,6 +139,19 @@ class Corner:
             # fastest line swung from the outside wall over to 0.5 m inside of the raceline, across
             # the lane of the car that had just come up on its inside.
             self.hi[to_apex <= -args.early_out] = 0.0
+            # ... and, with --early-wide, it is CARRIED to the outside on the way out: at
+            # early_wide of the room towards the outside wall, early_wide_from -> early_wide_to m
+            # past the apex. This is the car that dives to the inside with more speed than the
+            # tight line holds: its momentum takes it across the track to the outside wall, where
+            # it has to turn again, slowly, before it can accelerate. (The fastest line that
+            # merely covers the inside brakes early enough to come out cleanly in the middle of
+            # the road; and the simulator's tires have twice the grip the speed profiles use, so
+            # a car that is simply sent in faster is not carried wide there, it just goes round.)
+            if args.early_wide > 0.0:
+                m_w = (to_apex <= -args.early_wide_from) & (to_apex >= -args.early_wide_to)
+                # (not further than early_wide_max: where a side corridor opens on the outside of
+                # the corner, "the outside wall" is meters away, down that corridor)
+                self.hi[m_w] = -np.minimum(args.early_wide * room(-1), args.early_wide_max)[m_w]
 
     def offsets(self, knots_rel, values):
         """offsets for the whole lap from knot values inside the zone (zero at both ends)"""
@@ -203,6 +216,7 @@ def main():
     ap.add_argument('--w-smooth', type=float, default=0.1)
     # the late apex
     ap.add_argument('--corner-kappa', type=float, default=0.6, help='[1/m] a corner is where |kappa| exceeds this')
+    ap.add_argument('--only', default='', help="lines only for these corners, e.g. 'corner1,corner3' (the others keep the raceline)")
     ap.add_argument('--corners', default='', help='<track>_corners.json of scripts/make_test_track.py: these corners, not the ones found by curvature')
     ap.add_argument('--apex-room', type=float, default=0.6, help="[m] next to the defender's line: outside of it on the way in, inside on the way out")
     ap.add_argument('--before', type=float, default=5.0, help='[m] the lines split this far before the apex')
@@ -223,6 +237,11 @@ def main():
     ap.add_argument('--early-release', type=float, default=1.0, help='[m] before the apex: free again')
     ap.add_argument('--early-out', type=float, default=1.0,
                     help='[m] past the apex: from here on the early line is not inside of the raceline any more')
+    ap.add_argument('--early-wide', type=float, default=0.0,
+                    help='0-1: the early line is carried this far towards the outside wall on the way out (0 = free)')
+    ap.add_argument('--early-wide-max', type=float, default=9.0, help='[m] ... but not further than this from the raceline')
+    ap.add_argument('--early-wide-from', type=float, default=1.5, help='[m] past the apex: carried wide from here')
+    ap.add_argument('--early-wide-to', type=float, default=2.8, help='[m] past the apex: ... to here')
     ap.add_argument('--early-after', type=float, default=0.0,
                     help='[m] the early line is back on the raceline this far after the apex (0 = as --after)')
     ap.add_argument('--gap', type=float, default=1.5, help='[m] attacker behind the defender, for the comparison')
@@ -266,6 +285,9 @@ def main():
     d_late, d_early, corners, zones = np.zeros(n), np.zeros(n), [], []
     for c, (a, b, apex, inside) in enumerate(found):
         name = names[c] if names else f'corner{c + 1}'
+        if args.only and name not in args.only.split(','):
+            print(f'\n{name}: apex of the raceline at s = {apex * ds:.1f} m, left out (--only)')
+            continue
         print(f'\n{name}: apex of the raceline at s = {apex * ds:.1f} m, {"left" if inside > 0 else "right"} turn')
         res = {}
         for kind in ('early', 'late'):          # the defender first: the attacker's line is relative to it
@@ -347,7 +369,7 @@ def main():
                             gain_m=round(float(args.gap - behind), 2),
                             v_apex_defend=round(float(we[seg, 3].min()), 2), v_apex_attack=round(float(wl[seg, 3].min()), 2)))
         zones.append((seg, times, delay))
-        if c > 0 and (seg[0] - zones[-2][0][-1]) % n > n // 2:
+        if len(zones) > 1 and (seg[0] - zones[-2][0][-1]) % n > n // 2:
             print(f'  WARNING: the lines of {name} leave the raceline before those of {corners[-2]["name"]} are back on it: '
                   f'the offsets add up there (shorter --early-before / --early-after, or longer straights)')
 

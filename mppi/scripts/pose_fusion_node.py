@@ -16,6 +16,11 @@ rate by 3.0 deg (the particle filter's own noise is ~2 deg).
   lever       [m] the particle filter's pose point ahead of the rear axle (0.27 = the laser)
   gyro_scale  rad/s per IMU unit: the VESC IMU reports deg/s -> pi/180
   rate        [Hz] output rate; the controller runs once per pose
+  out_lever   [m] the point of the car that is published, ahead of the rear axle. < 0 (default) = the
+              particle filter's own point (`lever`); 0 = the rear axle, which is the point the
+              controller's model moves and the one the simulator gives it
+  pf_timeout  [s] no pose is published while the newest particle-filter pose is older than this
+              (0 = off): dead reckoning alone drifts, and the controller would not notice
   The gyro bias is measured whenever the car stands still.
 All times are this node's receive times: the particle filter's stamps are its publish time and
 say nothing about the age of the pose.
@@ -44,19 +49,25 @@ class PoseFusion(Node):
         self.declare_parameter('gyro_scale', math.pi / 180.0)
         self.declare_parameter('blend', 1.0)  # < 1: take only this fraction of each correction
         self.declare_parameter('rate', 50.0)  # [Hz] poses published per second at most
+        self.declare_parameter('out_lever', -1.0)
+        self.declare_parameter('pf_timeout', 0.0)
         gp = lambda k: self.get_parameter(k).value
         self.fuser = PoseFuser(lag=float(gp('lag')), lever=float(gp('lever')), blend=float(gp('blend')))
         self.scale = float(gp('gyro_scale'))
         self.v, self.bias, self.n_still = 0.0, 0.0, 0
         self.n_pose, self.corr2, self.last_log = 0, 0.0, 0.0
         self.period, self.last_pub = 1.0 / float(gp('rate')), -1e9
+        out_lever = float(gp('out_lever'))
+        self.back = float(gp('lever')) - out_lever if out_lever >= 0.0 else 0.0  # published point behind the tracked one
+        self.pf_timeout, self.last_pf, self.stale = float(gp('pf_timeout')), None, False
         qos = QoSProfile(depth=5)
         self.create_subscription(Odometry, gp('pf_topic'), self.pf_cb, qos)
         self.create_subscription(Odometry, gp('odom_topic'), self.odom_cb, qos)
         self.create_subscription(Imu, gp('imu_topic'), self.imu_cb, qos)
         self.pub = self.create_publisher(Odometry, gp('out_topic'), 5)
         self.get_logger().info(f'pose fusion: {gp("pf_topic")} (lag {gp("lag")} s, lever {gp("lever")} m) '
-                               f'+ {gp("odom_topic")} + {gp("imu_topic")} -> {gp("out_topic")}')
+                               f'+ {gp("odom_topic")} + {gp("imu_topic")} -> {gp("out_topic")}'
+                               + (f' (the point {self.back:.2f} m behind it)' if self.back else ''))
 
     def now(self):
         return self.get_clock().now().nanoseconds * 1e-9
@@ -80,11 +91,22 @@ class PoseFusion(Node):
         pose = self.fuser.pose(t)
         if pose is None:
             return
+        if self.pf_timeout > 0.0:
+            stale = t - self.last_pf > self.pf_timeout
+            if stale != self.stale:
+                self.stale = stale
+                if stale:
+                    self.get_logger().error(f'no particle-filter pose for {t - self.last_pf:.2f} s: not publishing')
+                else:
+                    self.get_logger().warn('particle-filter poses are back')
+            if stale:
+                return
         self.last_pub = t
         out = Odometry()
         out.header.stamp = self.get_clock().now().to_msg()
         out.header.frame_id = 'map'
-        out.pose.pose.position.x, out.pose.pose.position.y = float(pose[0]), float(pose[1])
+        out.pose.pose.position.x = float(pose[0] - self.back * math.cos(pose[2]))
+        out.pose.pose.position.y = float(pose[1] - self.back * math.sin(pose[2]))
         out.pose.pose.orientation.z = math.sin(0.5 * pose[2])
         out.pose.pose.orientation.w = math.cos(0.5 * pose[2])
         out.twist.twist.linear.x = float(self.v)
@@ -95,6 +117,7 @@ class PoseFusion(Node):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y ** 2 + q.z ** 2))
         t = self.now()
+        self.last_pf = t
         self.fuser.add_pose(t, p.x, p.y, yaw)
         c = self.fuser.last_correction
         self.n_pose += 1

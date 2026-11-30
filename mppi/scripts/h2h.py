@@ -123,6 +123,7 @@ class Track:
         self.s = self.d = self.vs = self.vd = 0.0   # station, offset, speed along / across the raceline
         self.c = (x, y)        # the car's center (the measured point may be its rear box)
         self.moving = False
+        self.vf = self.af = 0.0   # vs smoothed over ~0.3 s [m/s], and how fast that changes [m/s^2]
 
     def predict(self, t, accel_std):
         dt = max(t - self.t, 0.0)
@@ -163,6 +164,7 @@ class OpponentTracker:
         # is the car body itself)
         self.center_ahead = center_ahead
         self.tracks = []
+        self.t_scan = None
 
     def detect(self, ranges, angles, lx, ly, yaw):
         """clusters of scan returns that are not walls of the map: [(cx, cy, beam indices)]"""
@@ -194,6 +196,8 @@ class OpponentTracker:
     def update(self, ranges, angles, lx, ly, yaw, t):
         """one scan taken at lidar position (lx, ly) and heading yaw, at time t [s]"""
         dets = self.detect(ranges, angles, lx, ly, yaw)
+        dt = 0.0 if self.t_scan is None else float(np.clip(t - self.t_scan, 0.0, 0.2))
+        self.t_scan = t
         for tr in self.tracks:
             tr.predict(t, self.accel_std)
             tr.beams = np.zeros(0, dtype=int)
@@ -226,6 +230,11 @@ class OpponentTracker:
             yaw_s = self.frame.wps[int(tr.s / self.frame.ds) % self.frame.n, 2]
             tr.vs = float(tr.x[2] * np.cos(yaw_s) + tr.x[3] * np.sin(yaw_s))
             tr.vd = float(-tr.x[2] * np.sin(yaw_s) + tr.x[3] * np.cos(yaw_s))
+            # is it accelerating? (the tactician's question at a standing start, see its `pace`)
+            v_old = tr.vf
+            tr.vf += dt / (0.3 + dt) * (tr.vs - tr.vf)
+            if dt > 0.0:
+                tr.af += dt / (0.3 + dt) * ((tr.vf - v_old) / dt - tr.af)
             # hysteresis, so a car at about the threshold does not flip between car and obstacle
             tr.moving = tr.vs > (0.6 if tr.moving else 1.0) * self.moving_speed
         return self.confirmed()
@@ -234,11 +243,19 @@ class OpponentTracker:
         return [tr for tr in self.tracks if tr.hits >= self.confirm_hits]
 
     @staticmethod
-    def mask_scan(ranges, angles, lx, ly, yaw, tracks, radius=0.5, shift=(0.0, 0.0)):
+    def mask_scan(ranges, angles, lx, ly, yaw, tracks, radius=0.5, shift=(0.0, 0.0), wall=None):
         """the scan without the returns of the given tracks: beams that end within `radius` of a
-        track get the range of the neighbouring beams (the wall behind the car), so the static
-        obstacle code does not see moving cars. Geometric, not by beam index: the scan given here
-        may be newer than the one the tracks were last updated with."""
+        track get the range of the wall behind the car, so the static obstacle code does not see
+        moving cars. Geometric, not by beam index: the scan given here may be newer than the one
+        the tracks were last updated with.
+        The wall behind the car: where the beam meets a wall of the static map (`wall`, f(x, y) ->
+        distance to the nearest wall), or without a map the range of the neighbouring beams.
+        (With the neighbours' ranges, at a corner where the walls on the two sides of the car
+        are at very different distances, the static obstacle code saw something on the path
+        behind the car that is not on the map: Levine with the car's delays, 5 switchbacks in 20
+        braked from 2.5 to 1.9 m/s at the apex, each with a "narrow gap" 2.6-3.4 m ahead in the
+        steps before. With the map's wall: no such step and no such braking in 40. What exactly
+        the neighbours' ranges put there was not looked at.)"""
         if not tracks:
             return ranges
         ok = np.isfinite(ranges)
@@ -253,6 +270,14 @@ class OpponentTracker:
         out = np.array(ranges, dtype=float)
         k = np.arange(len(out))
         out[mask] = np.interp(k[mask], k[good], out[good])
+        if wall is not None:
+            t = np.arange(0.2, 12.0, 0.05)
+            a = yaw + np.asarray(angles)[mask]
+            hit = wall(lx + t[None, :] * np.cos(a)[:, None], ly + t[None, :] * np.sin(a)[:, None]) <= 0.03
+            # (not nearer than the car itself: a beam that grazes a wall on its way to the car)
+            hit &= t[None, :] >= np.asarray(ranges, dtype=float)[mask][:, None]
+            cast = np.where(hit.any(axis=1), t[np.argmax(hit, axis=1)], np.inf)
+            out[mask] = np.where(np.isfinite(cast), cast, out[mask])
         return out
 
 
@@ -276,7 +301,7 @@ class Tactician:
                  sb_commit=False, claim=True, claim_dv=0.2, pass_min_time=0.8, brake_look=2.5,
                  pass_look=3.5, pass_path_kappa=0.35, beside_sep=0.36, drop_dv=0.5, drop_rate=1.2,
                  pass_wait=3.0, beside_gap=0.2, a_lat=4.3, grip_use=0.0, pass_dv=0.8,
-                 kappa_inside=0.6, kappa_steer=0.75, slow_pace=0.5):
+                 kappa_inside=0.6, kappa_steer=0.75, slow_pace=0.5, pace_accel=0.8):
         self.f = frame
         self.lat_sep, self.min_lat_sep, self.wall_margin = lat_sep, min_lat_sep, wall_margin
         self.pass_kappa, self.min_dv, self.look = pass_kappa, min_dv, look
@@ -300,7 +325,9 @@ class Tactician:
         self.a_lat, self.grip_use, self.pass_dv = a_lat, grip_use, pass_dv
         self.kappa_inside, self.kappa_steer, self.slow_pace = kappa_inside, kappa_steer, slow_pace
         self.vo_f, self.vo_of, self.t_last = 0.0, None, None   # smoothed speed of the target
-        self.pace = None
+        self.pace = None       # of the target, relative to the raceline's speeds; None: not known yet
+        self.pace_accel = pace_accel   # [m/s^2] a car gaining speed faster than this has no pace yet
+        self.t_steady = 0.0
         self.hold = None       # FOLLOW next to a car (pass given up): keep this far ahead [m] beside it
         self.passes = self.passes_given_up = self.side_switches = 0
         self.claim = False     # the ego holds the inside against the target right now
@@ -314,7 +341,28 @@ class Tactician:
         # each waypoint is reached t_att / t_def and the lap times T_att / T_def. None: no model.
         self.sb_model = None
         self.sb_ahead = False  # the ego will be at the crossing of the lines before the defender
+        self.sb_slow = 1.0     # how much slower than its line's speeds the defender drives this corner
         self.sb_lead = np.nan  # ... by this much [m] (the model's prediction, < 0: after it)
+        # How much slower than the line model the car ahead takes corners (1.3: its corner speeds
+        # are the model's / 1.3), remembered from the corners it has been seen through; None: not
+        # seen through one yet. _cs_run / _cs_t: the corner it is in now.
+        self.corner_slow = None
+        self._cs_run, self._cs_t = (np.inf, np.inf), 0.0
+        # The same, per corner of the defender's line and from the TIME the car took through it
+        # (_corner_time): cs_zone {zone: value}, _cz the passage being timed, cs_use the value
+        # the timing of a switchback works with now (the corner ahead of that car).
+        self.cs_zone = {}
+        self._cz = None
+        self._cz_last = None
+        self.cs_use = None
+        self.sb_brake = 2.3    # [m/s^2] SWITCHBACK with delays: braking for the turn-in speed is planned at this
+        self.sb_vin = np.nan   # ... and that speed
+        self.sb_pace = 1.0     # the defender's pace on the straights against that, in this switchback
+        self.sb_block = False  # SWITCHBACK before the turn-in: the defender's inside is closed
+        self.sb_dbg = (np.nan, np.nan, np.nan, np.nan)   # timing: early by [s], ego's / defender's time, to station
+        self.def_seen = -1e9   # when the car ahead was last seen on the defender's line
+        self.def_predict = True
+        self.keep = None       # FOLLOW next to a car before a corner: keep the place (True) or drop back
         self.sb_count = 0      # switchbacks started / given up before the turn-in
         self.sb_aborted = 0
         self.state, self.side, self.target = self.FREE, 0, None
@@ -359,6 +407,7 @@ class Tactician:
         self.t_last = t
         if best is None or best is not self.vo_of:
             self.vo_of, self.vo_f, self.pace = best, (0.0 if best is None else best.vs), None
+            self.t_steady = 0.0
         else:
             self.vo_f += dt / (0.3 + dt) * (best.vs - self.vo_f)
         if best is not None:
@@ -366,7 +415,27 @@ class Tactician:
             # (taken at one instant out of a corner, while it is still accelerating, the pace
             # came out 10 % low, and the pass was planned against a slower car than it met)
             r = float(np.clip(best.vs / max(f.wps[int(best.s / f.ds) % f.n, 3], 0.5), 0.3, 1.2))
-            self.pace = r if self.pace is None else self.pace + dt / (2.0 + dt) * (r - self.pace)
+            # A car that is gaining speed hard has no pace yet: what it drives now is where it
+            # comes from, not what it will drive. (At a standing start the car ahead set off 0.8 s
+            # after the ego: 0.4 m/s on a 4 m/s straight, pace 0.3, "2.7 m/s slower". The ego
+            # pulled out at once, the other car accelerated as hard as it did, and the two went
+            # into the next corner side by side at 4.2 m/s: contact in 6 of 8 runs.) So its speed
+            # counts only while it is steady (for 0.3 s: the rate is noisy), or as a lower bound;
+            # until then it is taken for a car as fast as the raceline.
+            self.t_steady = self.t_steady + dt if getattr(best, 'af', 0.0) < self.pace_accel else 0.0
+            if self.pace is None:
+                if self.t_steady >= 0.3:
+                    self.pace = r
+            elif self.t_steady > 0.0 or r > self.pace:
+                self.pace += dt / (2.0 + dt) * (r - self.pace)
+        pace = 1.0 if self.pace is None else self.pace
+        if best is not None and self.sb_model is not None:
+            io = int(best.s / f.ds) % f.n
+            if abs(self.sb_model['d_def'][io]) > 0.3 and abs(best.d - self.sb_model['d_def'][io]) < 0.3:
+                self.def_seen = t     # the car ahead is on the defender's line, where that is not the raceline
+        self._corner_pace(best, dt)
+        self._corner_time(best, t)
+        self.sb_block = False
         if self._switchback(s_e, d_e, v_e, best, best_gap, t):
             return
         if best is None:
@@ -379,7 +448,7 @@ class Tactician:
         # what the other car will drive on the stretch ahead of it: as fast, relative to the
         # raceline's speeds, as it is now. Out of a corner it is still accelerating: a pass planned
         # against its corner-exit speed ran out of straight (0.4 m/s of closing where 1.2 was planned)
-        v_o = max(self.vo_f, self.pace * float(np.mean(f.wps[f.window(tr.s, tr.s + 6.0), 3])))
+        v_o = max(self.vo_f, pace * float(np.mean(f.wps[f.window(tr.s, tr.s + 6.0), 3])))
         dv = v_free - v_o
         need = self.min_lat_sep + 0.5 * CAR_WIDTH + self.wall_margin  # opponent center -> wall
 
@@ -411,9 +480,14 @@ class Tactician:
         k_o = f.kappa[f.window(tr.s, tr.s + 10.0)]
         k_big = float(k_o[int(np.argmax(np.abs(k_o)))])
         inside = int(np.sign(k_big)) if abs(k_big) > self.pass_kappa else 0   # of the next corner
-        kaps = self._kappa_limits(self.pace)
+        kaps = self._kappa_limits(pace)
         if running:
             kaps = {sd: k + 0.5 * ease for sd, k in kaps.items()}
+        # (where the car ahead WILL be, _opp_side, decides whether a pass starts. One that is
+        # running is judged by where that car is: next to it on the inside before a corner is
+        # the place a switchback is for, and given up 8 m early for "no room at the corner" the
+        # ego dropped back from 0.4 m behind a car that was about to brake.)
+        self.def_predict = not running
         wins = {side: self._open_stretch(tr, side, s_a, span + slack, need - ease, kaps[side], search)
                 for side in (1, -1)}
 
@@ -433,7 +507,7 @@ class Tactician:
                     why = 'cannot finish before the room ends'
                 elif win is None:
                     other = self._open_stretch(tr, -self.side, s_a, span, need,
-                                               self._kappa_limits(self.pace)[-self.side], search)
+                                               self._kappa_limits(pace)[-self.side], search)
                     # (only from right behind the car and with room to cross: changing sides
                     # from half a meter out, 0.9 m behind it, ended on its rear bumper)
                     if gap >= self.overlap_gap + 0.4 and other is not None and not self.switched \
@@ -522,6 +596,14 @@ class Tactician:
                 why = f'bend ahead (kappa {kap_path:.2f})'
             elif t - self.t_block <= self.cooldown:
                 why = 'cooldown'
+            elif self._sb_stretch(s_e) is not None:
+                # In the decision stretch of a switchback corner the corner decides, not a pass
+                # that cannot be finished before it. (Levine, 3 m between two corners: whether
+                # the stretch was "too short to finish" flipped from run to run. Started, the
+                # pass took the ego to the inside for 0.8 s, was given up when the car ahead
+                # covered that side, and the switchback then began late and from the wrong
+                # side of the track: not past, where the runs without that pass got past.)
+                why = f'switchback corner ahead ({self._sb_stretch(s_e)["name"]})'
             else:
                 why = None
             if why is None:
@@ -558,6 +640,8 @@ class Tactician:
             # drops as the gap closes (0.7 m/s over it out of a hairpin, then a swerve around the car)
             v_soft = max(v_e, 0.0) + self.follow_step
             self.v_cap = max(min(v_lin, v_brk, v_soft), 0.0)
+            if not (abs(d_e - tr.d) > self.beside_sep and gap_b < want):
+                self.keep = None
             if abs(d_e - tr.d) > self.beside_sep and gap_b < want:
                 # Next to the car, not behind it (a pass that was given up): there is nothing in
                 # front to run into, so ease off instead of braking for a gap that is not there.
@@ -569,6 +653,39 @@ class Tactician:
                 rate = self.follow_decel if v_e - tr.vs > 0.8 else self.drop_rate   # still closing fast: not so gently
                 self.v_cap = max(min(v_o - self.drop_dv, v_soft), min(last, v_e) - rate * dt, 0.0)
                 self.hold = max(gap, 0.0) + 1.0
+                # ... but BEHIND it before the next corner: there the car ahead brakes and turns
+                # in, across the side the ego is on if that is the inside. (Levine with the car's
+                # delays, after a switchback that ended 0.8 m short: the ego stayed next to the
+                # defender's rear wheel down the whole 23 m straight, 0.5 m further back after
+                # 1.5 s; the defender braked for the next corner and turned in to its early apex,
+                # and they touched or the ego went into the inside wall, 16 times in 177 laps.)
+                # So the gap it needs behind that car is opened in the time there is until that
+                # car is 3 m before the bend (where it brakes and starts to move over).
+                # Unless the ego is all but next to it (within a hand of overlapping) on the
+                # inside of that corner, and the car ahead is one that is slow in corners: it
+                # will brake first, the ego is next to it then, and the corner is the ego's
+                # (_hold_inside). That place is what the switchback before was for; it is kept,
+                # at the car's speed. (From 0.8 m and more behind, the ego is not next to it by
+                # the time it turns in: back, as above.)
+                idx_b = f.window(tr.s, tr.s + 20.0)
+                bend = np.nonzero(np.abs(f.kappa[idx_b]) > 0.25)[0]
+                # Decided once, when the ego comes to be next to the car like this, and kept to:
+                # how close it has to be depends on how much that car loses in corners (the more
+                # it brakes, the more the ego gains on it before it turns in). (Decided anew at
+                # every step, at 0.8 m, the ego first braked to drop back, 3.9 -> 2.7 m/s, then
+                # "kept the place" at that speed next to a car that was turning in: contact.)
+                if self.keep is None:
+                    cs = self.cs_use or 1.0
+                    self.keep = bool(len(bend) and cs >= 1.15 and gap <= float(np.clip(0.3 + 1.5 * (cs - 1.0), 0.3, 0.8))
+                                     and np.sign(f.kappa[idx_b[bend[0]]]) == np.sign(d_e - tr.d))
+                if self.keep:
+                    self.v_cap = np.inf
+                elif len(bend):
+                    t_bend = max((bend[0] * f.ds - 3.0) / max(tr.vs, 1.0), 0.3)
+                    dv_need = (want + CAR_LENGTH + 0.2 - gap) / t_bend
+                    if dv_need > self.drop_dv:
+                        self.v_cap = max(min(tr.vs - min(dv_need, 1.5), self.v_cap),
+                                         min(last, v_e) - max(self.follow_decel, 2.0) * dt, 0.0)
 
     def _switchback(self, s_e, d_e, v_e, tr, gap, t):
         """the switchback: when the car ahead covers the inside before a corner, take the late-apex
@@ -580,6 +697,17 @@ class Tactician:
             zone = (c['s_end'] - c['s_split']) % f.length
             if float(f.wrap(s_e - c['s_split'])) > zone:        # the lines are together again: done
                 self.corner, self.sb_exit = None, False
+                k_next = float(np.max(np.abs(f.kappa[f.window(s_e, s_e + 8.0)])))
+                if tr is not None and 0.0 < gap < 1.5 and k_next > self.pass_kappa:
+                    # Not past, and the next corner is right there (Levine: 8 m from apex to apex).
+                    # No finishing on the inside then: the car ahead turns in to that corner, the
+                    # lane next to it closes against the inside wall, and the ego is there at the
+                    # speed of a straight. (At 4.1 m/s into the wall, 3.5 m before the next apex.)
+                    # Behind it again instead; what the corner gained stays for the next one.
+                    self.t_block = t
+                    self._set(self.FOLLOW, 0, tr, t,
+                              f'switchback {c["name"]} through, next corner too close to finish, gap {gap:+.1f} m')
+                    return False
                 if tr is not None and -2.0 < gap < 1.5 and c['inside'] * (d_e - tr.d) > 0.0:
                     # Not clear of the car yet (next to it, or its nose just behind): the ego keeps
                     # its lane on the inside until it is, as a pass on that side. Both lines end
@@ -594,6 +722,13 @@ class Tactician:
                     self._set(self.FREE, 0, None, t, f'switchback {c["name"]} finished, gap {gap:+.1f} m')
                 return False
             before_commit = float(f.wrap(s_e - c['s_commit'])) < 0.0
+            # Before the turn-in the ego's place is on the OUTSIDE of the defender, and the gap
+            # between that car and the inside wall is not a way through: it closes at the apex.
+            # (Levine corner 4 with the car's delays: 3 m before the turn-in the wall has a
+            # recess on the inside, the defender's early line dips into it and comes back, and
+            # the ego went around the defender's tail into the recess, into the wall behind it:
+            # 20 times in 177 laps.) The node closes that side while this is set.
+            self.sb_block = tr is not None and before_commit and gap > 0.3
             opp_before_apex = tr is not None and float(f.wrap(tr.s - c['s_apex'])) < -0.5
             if not self.sb_commit and before_commit and opp_before_apex and gap > 0.3 \
                     and c['inside'] * tr.d < -self.sb_give_up:
@@ -613,26 +748,32 @@ class Tactician:
             # NEXT TO that car (sb_offsets), not along a line that does not know where it is
             self.sb_exit = (tr is not None and not before_commit and -2.0 < gap < 2.5
                             and c['inside'] * (d_e - tr.d) > 0.0)
-            clearing = False
-            m = self.sb_model
-            if m is not None and tr is not None:
-                # Crossing behind a car that is on its way to the outside wall: by the time the ego
-                # is where that car is now, it is not there any more. Where both will be 0.4 s on,
-                # each on its line (the line model), if the car ahead is driving its line.
-                io, ie = int(tr.s / f.ds) % f.n, int(s_e / f.ds) % f.n
-                err = tr.d - float(m['d_def'][io])
-                if abs(err) < 0.4:
-                    d_o = float(m['d_def'][int((tr.s + 0.4 * max(tr.vs, 0.0)) / f.ds) % f.n]) + err
-                    d_a = float(m['d_att'][int((s_e + 0.4 * max(v_e, 0.0)) / f.ds) % f.n]) + d_e - float(m['d_att'][ie])
-                    clearing = c['inside'] * (d_a - d_o) > self.beside_sep + 0.15
-            if tr is not None and gap > 0.0 and abs(d_e - tr.d) < self.beside_sep and not clearing:
+            if tr is not None and gap > 0.0 and abs(d_e - tr.d) < self.beside_sep:
                 # In line behind it (crossing its track from the outside to the inside, or no room
                 # to get next to it): close in only as fast as the ego can still brake. An early
                 # apex ends in a slow exit; the ego came out of the corner 1.4 m/s faster than
                 # the car in front of it.
-                v_now = max(min(tr.vs, self.vo_f), 0.0)
-                self.v_cap = min(self.v_cap, float(np.sqrt(
-                    v_now ** 2 + 2.0 * self.follow_decel * max(gap - CAR_LENGTH - 0.1, 0.0))))
+                # (its speed over ground, not along the raceline: turning in early it points
+                # 30-40 deg off the raceline, and the speed along it read 0.9 for a car doing 1.7)
+                v_now = max(min(float(np.hypot(tr.vs, tr.vd)), max(self.vo_f, 0.0) + 0.5), 0.0)
+                room = max(gap - CAR_LENGTH - 0.1, 0.0)
+                cap = float(np.sqrt(v_now ** 2 + 2.0 * self.follow_decel * room))
+                # ... unless that car is on its way out of the ego's path: crossing behind a
+                # defender that runs wide out of its early apex is the switchback itself. Then the
+                # ego may close the gap it has in the time until the two are next to each other.
+                # (Held to the defender's speed here, the ego went through the apex at 1.7 m/s
+                # on a line good for 2.7, came out of the corner slower than the car it was
+                # attacking, and the whole pass was left to the straight.)
+                tau = self._sb_clear_time(c, s_e, d_e, v_e, tr, v_now)
+                if tau is not None:
+                    # (what is commanded now is driven `lead` s from now, with the car's delays:
+                    # the gap and the time are those of then. Without it the ego came off this cap
+                    # 0.3 s after the lane next to the defender had opened, 0.2 m/s slower out of
+                    # the corner than the same car without delays.)
+                    lead = max(self.react_time - 0.1, 0.0)
+                    room_l = max(room - max(v_e - v_now, 0.0) * min(lead, tau), 0.0)
+                    cap = max(cap, v_now + room_l / max(tau - lead, 0.15)) if tau > lead else np.inf
+                self.v_cap = min(self.v_cap, cap)
             self.info = f'{c["name"]} gap {gap:+.1f} m' + ('' if np.isnan(self.sb_lead) else
                                                           f', at the crossing {self.sb_lead:+.1f} m')
             return True
@@ -651,16 +792,195 @@ class Tactician:
             # triggered switchbacks behind cars that were 6 cm off the raceline)
             inside_now = min(inside_now, 2.0 * c['inside'] * tr.d)
             v_line = float(f.wps[int(s_e / f.ds) % f.n, 3])
+            # the entry speed: sb_speed of what the ego could drive here, which behind a slower
+            # car is that car's speed and not the raceline's (measured against the raceline
+            # alone, the switchback never started behind a 0.7x car: the ego, held up by it,
+            # was "too slow" for the corner)
+            v_can = min(v_line, max(tr.vs, self.vo_f) + 0.5)
             if 0.3 < gap < self.sb_max_gap and inside_now >= self.sb_inside \
-                    and v_e >= self.sb_speed * v_line and v_e >= tr.vs - 0.3:
+                    and v_e >= self.sb_speed * v_can and v_e >= tr.vs - 0.8:
                 self.corner = c
                 self.sb_ahead = False
+                self.sb_slow = self.sb_pace = 1.0
                 self.sb_count += 1
                 self._set(self.SWITCHBACK, -c['inside'], tr, t,
                           f'{c["name"]}: opponent {c["inside"] * tr.d:+.2f} m inside, gap {gap:+.1f} m, '
                           f'entry speed {v_e:.1f} of {v_line:.1f} m/s')
                 return True
         return False
+
+    def _corner_pace(self, tr, dt):
+        """corner_slow: how much slower than the line model the car ahead drives through corners.
+        The timing of a switchback needs it BEFORE the corner: a car that is as fast as the ego
+        on the straight and brakes to 1.5 m/s where the model expects 2.4 was planned for at 2.4
+        until it had slowed down, and the ego, by then 1 m/s too fast with 0.3 s of delay, braked
+        to 1.7 m/s at the apex of a line good for 2.5 and left the corner at the defender's speed.
+        Per corner: the model's slowest speed there / the car's slowest (while it is not gaining
+        speed hard: a car that sets off from standstill in a corner is not slow in corners)."""
+        m, f = self.sb_model, self.f
+        if tr is None or m is None:
+            return
+        io = int(tr.s / f.ds) % f.n
+        v_mod = float(m['v_def'][io]) if abs(tr.d - float(m['d_def'][io])) < 0.4 else float(f.wps[io, 3])
+        if 'v_hi' not in m:
+            m['v_hi'] = 0.9 * float(np.max(m['v_def']))
+        if v_mod < m['v_hi']:
+            if getattr(tr, 'af', 0.0) < self.pace_accel and self.t_steady > 0.2:
+                self._cs_run = (min(self._cs_run[0], v_mod), min(self._cs_run[1], max(self.vo_f, 0.5)))
+                self._cs_t += dt
+        else:
+            if self._cs_t > 0.3:
+                r = float(np.clip(self._cs_run[0] / self._cs_run[1], 1.0, 1.8))
+                self.corner_slow = r if self.corner_slow is None else 0.5 * (self.corner_slow + r)
+            self._cs_run, self._cs_t = (np.inf, np.inf), 0.0
+
+    def _corner_time(self, tr, t):
+        """cs_zone / cs_use: corner_slow per corner, from the time the car ahead took through it.
+
+        corner_slow above comes from the slowest speed the car was seen at, and the speed of a
+        tracked car is the noisy part of what the ego knows about it: 1.28-1.38 for a car that is
+        1.31. The timing of a switchback is that sensitive: 0.05 too high is a defender expected
+        0.07 s later at the turn-in than it comes; the ego waits for it and leaves the corner
+        0.3-0.5 m further behind. (Levine with the car's delays, 40 passes: the exit gap follows
+        the estimate with r = 0.83; 0.4-0.6 m behind and in front after the next braking zone
+        with 1.28-1.32, 0.7-1.1 m behind and never in front with 1.33-1.38.)
+        WHERE the car is, is known to centimeters. So: the time it takes from one end of a
+        corner zone of the defender's line (where the line model is under v_hi) to the other,
+        and the corner_slow whose speed profile takes that long. Per zone, because that also
+        takes in what the model does not know about the corner (the same car came out as 1.32
+        +- 0.01 in one corner and 1.36 +- 0.02 in the one before, pass after pass), and the
+        next time through THIS corner is what the timing is for: its time to the turn-in is
+        then predicted to +- 0.02 s."""
+        m, f = self.sb_model, self.f
+        self.cs_use = self.corner_slow
+        if tr is None or m is None or 'profile' not in m:
+            self._cz = self._cz_last = None
+            return
+        if 'zones' not in m:
+            if 'v_hi' not in m:
+                m['v_hi'] = 0.9 * float(np.max(m['v_def']))
+            low = m['v_def'] < m['v_hi']
+            zones = []
+            if low.any() and not low.all():
+                i0 = int(np.argmin(low))                   # outside every zone: none wraps around it
+                idx = (i0 + np.arange(f.n)) % f.n
+                edge = np.diff(np.r_[0, low[idx].astype(int), 0])
+                zones = [(int(idx[a]), int(b - a)) for a, b in zip(np.nonzero(edge > 0)[0], np.nonzero(edge < 0)[0])
+                         if (b - a) * f.ds >= 2.0]          # (first waypoint, number of waypoints)
+            m['zones'], m['zone_T'] = zones, {}
+        zones = m['zones']
+        # the zone the car is in, or the next one ahead of it: that corner's value, if known
+        ahead = [float((z[0] + z[1]) * f.ds - tr.s) % f.length for z in zones]
+        if zones:
+            z = int(np.argmin(ahead))
+            if z in self.cs_zone:
+                self.cs_use = self.cs_zone[z]
+            elif self.cs_zone:
+                self.cs_use = float(np.mean(list(self.cs_zone.values())))
+        last, self._cz_last = self._cz_last, (tr, tr.s, t)
+        if last is None or last[0] is not tr or t - last[2] > 0.3 or not -0.2 <= float(f.wrap(tr.s - last[1])) < 1.0:
+            self._cz = None                                # another car, or lost for a moment
+            return
+        io = int(tr.s / f.ds) % f.n
+        if self._cz is not None and abs(tr.d - float(m['d_def'][io])) > 0.4:
+            self._cz = None                                # not on the defender's line: not its profile
+
+        def crossed(s_x):
+            """the time at which the car crossed station s_x since the step before, or None"""
+            a, b = float(f.wrap(last[1] - s_x)), float(f.wrap(tr.s - s_x))
+            return last[2] + (t - last[2]) * (-a) / max(b - a, 1e-6) if a < 0.0 <= b else None
+
+        for z, (i_a, k) in enumerate(zones):
+            t_in = crossed(i_a * f.ds)
+            if t_in is not None and abs(tr.d - float(m['d_def'][io])) <= 0.4:
+                self._cz = (z, t_in)
+        if self._cz is not None:
+            z = self._cz[0]
+            i_a, k = zones[z]
+            t_out = crossed((i_a + k) * f.ds)
+            if t_out is not None:
+                if z not in m['zone_T']:
+                    grid = np.arange(20, 37)
+                    idx = (i_a + np.arange(k)) % f.n
+                    m['zone_T'][z] = (grid / 20.0, np.array([float(np.sum(self._def_grid(g)[1][idx])) for g in grid]))
+                qs, Ts = m['zone_T'][z]
+                q = float(np.interp(t_out - self._cz[1], Ts, qs))
+                self.cs_zone[z] = q if z not in self.cs_zone else 0.5 * (self.cs_zone[z] + q)
+                self._cz = None
+
+    def _def_grid(self, g):
+        """(speeds, time per waypoint) of the defender's line for corner_slow = g / 20"""
+        cache = self.sb_model.setdefault('profiles', {})
+        if g not in cache:
+            cache[g] = self.sb_model['profile'](g / 20.0)
+        return cache[g]
+
+    def _att_time(self, ie, i_to, v_e, clock=False):
+        """[s] the ego needs at least from waypoint ie to i_to along the late-apex line: from the
+        speed it has, gaining speed as it can, never above the line's speeds. (It used to be the
+        line's own time times 1.0-1.3 for an ego that is slower than the line now, as if it
+        stayed that much slower all the way: 30 % too long behind a slower car, so the ego was
+        "late" where it was early, ran up to the defender before the apex and braked behind it.)"""
+        m, f = self.sb_model, self.f
+        if 'dt_att' not in m:
+            m['dt_att'] = (np.roll(m['t_att'], -1) - m['t_att']) % m['T_att']
+        k = np.arange((i_to - ie) % f.n + 1)
+        idx = (ie + k) % f.n
+        v = np.minimum(m['v_att'][idx], np.sqrt(max(v_e, 0.5) ** 2 + 2.0 * self.ego_accel * k * f.ds))
+        cum = np.cumsum(m['dt_att'][idx[:-1]] * m['v_att'][idx[:-1]] / np.maximum(v[:-1], 0.3))
+        # With the car's delays it is later than that: what is commanded now is driven 0.25 s
+        # from now, and through the corner it stays 0.2-0.3 m/s under the line's speeds.
+        # (Measured in Levine at two corners: 0.17 s late at the point it was timed for, 0.4 m
+        # further behind the defender than planned, with half the speed advantage.)
+        cum = cum + 0.6 * max(self.react_time - 0.1, 0.0)
+        return (float(cum[-1]) if len(cum) else 0.0, cum) if clock else (float(cum[-1]) if len(cum) else 0.0)
+
+    def _def_time(self, c, io, i_to):
+        """([s] the defender needs from waypoint io to i_to along its line, its speed at i_to).
+        Seen through a corner before (corner_slow): its line with the speeds of a car that takes
+        corners that much slower -- less sideways acceleration, the same braking and
+        acceleration -- times its pace on the straights in this switchback (sb_pace). Scaling
+        the model's speeds down everywhere made it slow OUT of the corner too, where a car that
+        is slow at the apex accelerates like any other: the ego waited for a car that was gone,
+        and was at the turn-in 0.4 m further back than planned.
+        Not seen through a corner yet: the model's speeds over sb_slow, its pace so far."""
+        m, f = self.sb_model, self.f
+        idx = (io + np.arange((i_to - io) % f.n + 1)) % f.n
+        prof = self._def_profile()
+        if prof is not None:
+            return float(np.sum(prof[1][idx[:-1]])) * self.sb_pace, float(prof[0][idx[-1]]) / self.sb_pace
+        if 'dt_def' not in m:
+            m['dt_def'] = (np.roll(m['t_def'], -1) - m['t_def']) % m['T_def']
+        return float(np.sum(m['dt_def'][idx[:-1]])) * self.sb_slow, float(m['v_def'][idx[-1]]) / self.sb_slow
+
+    def _def_profile(self):
+        """(speeds, time per waypoint) of the defender's line for a car with corner_slow; None if
+        it is not known, or the node gave no way to compute it"""
+        m = self.sb_model
+        cs = self.cs_use if self.cs_use is not None else self.corner_slow
+        if cs is None or m is None or 'profile' not in m:
+            return None
+        # (a profile is 10 ms of work: one per 5 %, and between two of them by how far cs is from
+        # each. Rounded to the nearest one, 1.32 was a car of 1.30 and 1.33 one of 1.35: 0.07 s
+        # at the turn-in for 0.01 in the estimate.)
+        x = float(np.clip(cs, 1.0, 1.8)) * 20.0
+        g = min(int(x + 1e-6), 35)
+        w = x - g
+        mix = m.get('prof_mix')
+        if mix is None or mix[0] != (g, round(w, 2)):
+            a, b = self._def_grid(g), self._def_grid(g + 1)
+            mix = m['prof_mix'] = ((g, round(w, 2)), ((1.0 - w) * a[0] + w * b[0], (1.0 - w) * a[1] + w * b[1]))
+        return mix[1]
+
+    def _sb_stretch(self, s_e, before=3.0):
+        """the switchback corner whose decision stretch the ego is in or about to enter
+        (`before` m ahead of it: a pass started half a meter before the stretch is the same
+        pass), or None"""
+        for c in self.corners:
+            a, b = c['s_decide']
+            if (s_e - a + before) % self.f.length <= (b - a) % self.f.length + before:
+                return c
+        return None
 
     def _sb_timing(self, c, s_e, d_e, v_e, tr, gap):
         """SWITCHBACK before the lines cross: who is at the crossing first?
@@ -676,9 +996,12 @@ class Tactician:
         the cars are now, the defender's scaled to the pace it is driving at.
           before it by more than a car:  nothing to do
           otherwise:                     the late-apex line's speeds scaled down so that the ego
-                                         arrives 0.75 m behind the defender, still faster than it
+                                         arrives a car length and a bit behind the defender (more
+                                         the slower that car is), still faster than it
                                          (the run it takes onto the inside out of the corner)"""
         self.sb_lead = np.nan
+        self.sb_dbg = (np.nan, np.nan, np.nan, np.nan)
+        self.sb_vin = np.nan
         m, f = self.sb_model, self.f
         if m is None or tr is None or gap < -1.0 or gap > 4.0:
             return
@@ -691,21 +1014,213 @@ class Tactician:
         ix, ie, io = c['i_x'], int(s_e / f.ds) % n, int(tr.s / f.ds) % n
         if float(f.wrap(ix * f.ds - s_e)) <= 0.0 or side * (d_e - tr.d) > 0.0:
             return                                              # past the crossing, or inside already
-        te = float((m['t_att'][ix] - m['t_att'][ie]) % m['T_att'])
-        te *= float(np.clip(m['v_att'][ie] / max(v_e, 0.5), 1.0, 1.3))   # (slower than the line now: later)
+        te = self._att_time(ie, ix, v_e)
+        slow = float(np.clip(m['v_def'][io] / max(self.vo_f, 0.5), 0.75, 3.0))   # the defender's pace: 1.25 = 0.8x
+        # (its pace in this corner: the slowest it has been against its line's speeds since the
+        # switchback started -- at the moment it brakes, the moment alone says 1.0)
+        self.sb_slow = max(self.sb_slow, slow)
+        prof = self._def_profile()
+        if prof is not None and prof[0][io] >= m['v_hi'] and abs(getattr(tr, 'af', 0.0)) < 0.5 and self.t_steady > 0.3:
+            # (at a steady speed only. On the 8 m between two corners the profile is at 3.6 m/s
+            # while a car out of the first one is still at 2.9 and gaining: "24 % slower on the
+            # straights", and the ego braked to 2 m/s before the corner to wait for a car that
+            # was pulling away from it.)
+            self.sb_pace = max(self.sb_pace, float(np.clip(prof[0][io] / max(self.vo_f, 0.5), 1.0, 3.0)))
         if float(f.wrap(ix * f.ds - tr.s)) > 0.0:
-            to = float((m['t_def'][ix] - m['t_def'][io]) % m['T_def'])
+            to = self._def_time(c, io, ix)[0]
         else:
-            to = -float((m['t_def'][io] - m['t_def'][ix]) % m['T_def'])   # the defender is through
-        to *= float(np.clip(m['v_def'][io] / max(self.vo_f, 0.5), 0.75, 1.4))
+            to = -float((m['t_def'][io] - m['t_def'][ix]) % m['T_def']) * slow   # the defender is through
         v_x = float(m['v_def'][ix])
         self.sb_lead = (to - te) * v_x
         # (hysteresis: a decision that flips at every step is braking and accelerating in turns)
-        self.sb_ahead = self.sb_lead > (1.0 if self.sb_ahead else 1.5)
+        # (2.5 m: a car length clear of it and more. At 1.5 m, against a defender that is slow in
+        # corners and with the car's delays, "before it" came out as next to it on the outside
+        # at the apex: braking at the limit, the defender forced to stop, one contact in 8 laps.)
+        self.sb_ahead = self.sb_lead > (2.0 if self.sb_ahead else 2.5)
         if not self.sb_ahead:
-            t_need = to + 0.75 / max(v_x, 0.5)
-            scale = float(np.clip(te / max(t_need, 0.05), 0.5, 1.0))
-            self.v_cap = min(self.v_cap, max(float(m['v_att'][ie]) * scale, 0.8 * max(self.vo_f, 0.0)))
+            # Behind it, then: WHEN may the ego be where? The two lines cross at ix; clear_m
+            # further on they are a car's width apart sideways (the defender on its way out,
+            # the ego on its way in), and from there the ego may draw level. So the ego is
+            # timed to be at that point, ic, a car length behind the defender, at its own
+            # line's speed: slow in, fast out.
+            if 'clear_m' not in c:
+                idx = (ix + np.arange(80)) % n
+                k = np.nonzero(side * (m['d_att'][idx] - m['d_def'][idx]) >= CAR_WIDTH + 0.1)[0]
+                c['clear_m'] = (float(k[0]) if len(k) else 40.0) * f.ds
+            ic = (ix + int(round(c['clear_m'] / f.ds))) % n
+            # The defender's pace in this corner: the slowest it has been against its line's
+            # speeds since the switchback started. (Taken from the moment alone, a car that is
+            # as fast as the ego on the straight and brakes to 1.6 m/s for the corner was
+            # expected at the apex at 2.3: the ego arrived half a second early, sat behind it
+            # at 1.5 m/s on a line good for 2.5, and left the corner no faster than it.)
+            te_c, clock = self._att_time(ie, ic, v_e, True)
+            to_c, v_def_c = self._def_time(c, io, ic) if float(f.wrap(ic * f.ds - tr.s)) > 0.0 \
+                else (0.0, float(m['v_def'][ic]) / self.sb_slow)
+            early = to_c + (CAR_LENGTH + 0.15) / max(v_def_c, 0.5) - te_c
+            # ... and at the crossing itself, where the ego turns in across the defender's track,
+            # it is still in line behind that car and faster than it: a car length, and what it
+            # closes in the time it needs to react. (Levine with the car's delays, 16 laps: at
+            # the turn-in at 3.0 m/s and 1.1-1.2 m behind a car at 1.5, the ego ran 0.1 m wide
+            # of its line, stayed in that car's track and went through the apex at 1.8 m/s, out
+            # of the corner 1.7 m behind; at 2.8 m/s and 1.2 m, or 3.05 and 1.4, it was 0.5 m
+            # behind and on the inside.)
+            v_def_x = self._def_time(c, ix, (ix + 1) % n)[1]
+            l_x = CAR_LENGTH + 0.15 + (self.react_time + 0.1) * max(float(m['v_att'][ix]) - v_def_x, 0.0)
+            i_l = (ix + int(round(l_x / f.ds))) % n
+            if float(f.wrap(i_l * f.ds - tr.s)) > 0.0:
+                early = max(early, self._def_time(c, io, i_l)[0] - te)
+            self.sb_dbg = (early, te_c, to_c, ic * f.ds)
+            lead = max(self.react_time - 0.1, 0.0)
+            dist_in = float(f.wrap(c['s_commit'] - s_e))
+            if lead > 0.0 and dist_in > 0.0:
+                # The speed AT the turn-in, with the car's delays. There the ego gets in line
+                # behind the defender, which is at its slowest (1.5 m/s where the ego's line says
+                # 3.2), and may only close the gap it has in the half second until that car is out
+                # of its way. The cap for that (_switchback) appears when the two are in line: a
+                # car that reacts 0.25 s later is 0.3 m/s over it by then, brakes at its limit
+                # while it turns in, runs 0.1-0.2 m wide and goes through the apex at 1.9 m/s
+                # instead of 2.4. So that speed is planned for from where the ego is, at a
+                # deceleration it can follow: where the defender will be when the ego is at the
+                # turn-in, its speed there, and what closes the gap to it in 0.5 s.
+                # (Before, this was done by a mistake: what the scan could not see behind the car
+                # ahead read as a "narrow gap" 4 m on and took 15 % off the speeds 1.5 m before
+                # the turn-in, in most passes. With that mistake fixed and nothing in its place,
+                # the ego was at the turn-in at 2.9-3.1 m/s instead of 2.6-2.8 and in front in 4
+                # of 13 passes instead of 9 of 12.)
+                i_c = int(c['s_commit'] / f.ds) % n
+                prof = self._def_profile()
+                if 'dt_def' not in m:
+                    m['dt_def'] = (np.roll(m['t_def'], -1) - m['t_def']) % m['T_def']
+                dt_o = prof[1] * self.sb_pace if prof is not None else m['dt_def'] * self.sb_slow
+                v_o = prof[0] / self.sb_pace if prof is not None else m['v_def'] / self.sb_slow
+                idx_o = (io + np.arange(80)) % n
+                t_o = np.cumsum(dt_o[idx_o])
+                idx_e = (ie + np.arange((i_c - ie) % n + 1)) % n
+                seg = (m['dt_att'] * m['v_att'])[idx_e]                    # the way per waypoint
+                way = np.cumsum(seg[::-1])[::-1]                           # ... still to go to the turn-in
+                v_free = np.minimum(m['v_att'][idx_e], np.sqrt(max(v_e, 0.5) ** 2 + 2.0 * self.ego_accel * (way[0] - way)))
+                # (the time to the turn-in depends on the speed to be there with, and that on where
+                # the defender is by then: a few rounds. Taken with the line's own speeds all the
+                # way, the ego was "there" 0.1 s sooner than it could be, the defender 0.15 m
+                # closer, the speed 0.2 m/s lower than the gap it really had allowed.)
+                v_in = float(m['v_att'][i_c])
+                for _ in range(4):
+                    v_plan = np.minimum(v_free, np.sqrt(v_in ** 2 + 2.0 * self.sb_brake * way))
+                    t_in = float(np.sum(seg / np.maximum(v_plan, 0.3)))
+                    i_then = int(idx_o[min(int(np.searchsorted(t_o, t_in)), 79)])
+                    gap_then = float(f.wrap(i_then * f.ds - c['s_commit']))
+                    v_new = min(float(v_o[i_then]) + max(gap_then - CAR_LENGTH - 0.1, 0.0) / 0.5, float(m['v_att'][i_c]))
+                    v_in = 0.5 * (v_in + v_new)
+                # (what is commanded now is driven 0.3 s from now: the speed for where the ego is then)
+                self.sb_vin = v_in
+                self.v_cap = min(self.v_cap, max(float(np.sqrt(
+                    v_in ** 2 + 2.0 * self.sb_brake * max(dist_in - 0.3 * max(v_e, 0.0), 0.0))), 0.6 * max(self.vo_f, 0.0)))
+            if early > 0.0:
+                # The time it is early is lost BEFORE the corner: a speed to hold on the way in,
+                # down to the line's slowest point, and the line's own speeds from there (as fast
+                # out of the corner as it can be). Which speed: the one with which the whole way
+                # takes the time there is.
+                # (Two earlier versions. The line's speed times the share of the time: behind a
+                # car at 2.7 m/s where the line says 4.0, "0.68 of the line" was no slower at
+                # all; the ego was next to the defender on the outside 2 m before the apex and
+                # lost there, braking to 1.6 m/s, what it should have lost before. Then a speed
+                # held until 0.6 s before the point, "the line's speed" after it: released at 2.5
+                # m/s where the line brakes from 3.2 to 2.5, there was nothing to gain any more,
+                # and the ego was 0.1 s late, 0.25 m, the margin by which the pass succeeds.)
+                # (Without delays a little early rather than late: what the model does not know
+                # about the defender is +-0.1 s, 0.25 m; an ego that reacts at once comes up to
+                # the car and holds its distance there, one that is late has lost the pass. With
+                # the car's delays, early is the hard braking at the apex: on time.)
+                lead = max(self.react_time - 0.1, 0.0)
+                if lead > 0.0:
+                    # With the car's delays: the speed that loses the time over all but the last
+                    # 0.6 s, and never much under the speed the ego has. On time (early by a few
+                    # hundredths) that holds the speed it has instead of gaining 0.8 m/s on the
+                    # way in and braking it off again at the turn-in, which with delays ends
+                    # 0.1 m wide and 0.5 m/s slow at the apex.
+                    # And only what it is early by more than 0.05 s. Since the speed at the
+                    # turn-in is planned for (above), the ego that is a little early comes up to
+                    # the defender more slowly and the one that is a little late faster: out of
+                    # the corner they are the same (19 of 20 passes in front with 0.03 s, 19 of
+                    # 20 with 0.08 s, the same 0.56 m behind in the middle). A margin to the
+                    # side of early is what an ego needs whose idea of the defender is off: the
+                    # first time behind a car, 0.05 too high in its corner_slow is 0.07 s.
+                    # (Without that plan the window was 0.05 s wide: nothing held at all, the ego
+                    # was at the defender's tail before that car was out of the way, braked to
+                    # 1.9 m/s 0.25 m wide of its line, and came out 1.3-1.5 m behind.)
+                    early -= 0.05
+                    hold = te_c - 0.6 if te_c > 0.8 else te_c
+                    cap = None if early <= 0.0 else min(
+                        max(int(np.searchsorted(clock, hold)) * f.ds, v_e * hold) / (hold + early), float(m['v_att'][ie]))
+                else:
+                    cap = self._att_hold(ie, ic, v_e, te_c + early - 0.1)
+                if cap is not None:
+                    self.v_cap = min(self.v_cap, max(cap, 0.6 * max(self.vo_f, 0.0)))
+
+    def _att_hold(self, ie, i_to, v_e, t_want):
+        """the speed to hold on the way into the corner so that the ego is at waypoint i_to
+        t_want s from now: that speed (or the line's, where the line is slower) down to the
+        line's slowest point, from there the line's speeds again, gaining speed as the car can.
+        None: no speed limit needed (past the slowest point, or the time is not longer than the
+        fastest way takes)."""
+        m, f = self.sb_model, self.f
+        k = np.arange((i_to - ie) % f.n + 1)
+        idx = (ie + k) % f.n
+        v_line = m['v_att'][idx]
+        v = np.minimum(v_line, np.sqrt(max(v_e, 0.5) ** 2 + 2.0 * self.ego_accel * k * f.ds))
+        i_min = int(np.argmin(v_line))
+        if i_min < 3:
+            return None
+        seg = m['dt_att'][idx[:-1]] * v_line[:-1]            # the way per waypoint
+        lag = 0.6 * max(self.react_time - 0.1, 0.0)
+
+        def clock(v_h):
+            vp = v.copy()
+            vp[:i_min + 1] = np.minimum(vp[:i_min + 1], v_h)
+            vp[i_min + 1:] = np.minimum(vp[i_min + 1:], np.sqrt(
+                vp[i_min] ** 2 + 2.0 * self.ego_accel * (k[i_min + 1:] - i_min) * f.ds))
+            return float(np.sum(seg / np.maximum(vp[:-1], 0.3))) + lag
+
+        lo, hi = 0.5, float(np.max(v[:i_min + 1]))
+        if clock(hi) >= t_want:
+            return None
+        for _ in range(12):
+            mid = 0.5 * (lo + hi)
+            if clock(mid) > t_want:
+                lo = mid
+            else:
+                hi = mid
+        return hi
+
+    def _sb_clear_time(self, c, s_e, d_e, v_e, tr, v_o):
+        """[s] until the ego (on the late-apex line) and the defender (on its line) are a car's
+        width apart sideways; None if not within 1.2 s, or the car ahead is not on the
+        defender's line (the line model). The defender as sb_predict sees it (out of its apex
+        it gains speed); the ego at the speed it has, up to the line's.
+        (With both at the speed of the moment, a defender that was accelerating out of its apex
+        was expected to stay in the way for longer than it did: the cap behind it was 0.3-0.5
+        m/s too low at the apex, and with the car's delays the ego dropped under even that.)"""
+        m, f = self.sb_model, self.f
+        if m is None:
+            return None
+        io, ie = int(tr.s / f.ds) % f.n, int(s_e / f.ds) % f.n
+        err_o, err_e = tr.d - float(m['d_def'][io]), d_e - float(m['d_att'][ie])
+        if abs(err_o) > 0.4:
+            return None
+        taus = np.arange(0.0, 1.21, 0.1)
+        pred = self.sb_predict(taus)
+        s_a = s_e
+        for k, tau in enumerate(taus):
+            if pred is not None:
+                d_o = float(pred[1][k])
+            else:
+                d_o = float(m['d_def'][int((tr.s + v_o * tau) / f.ds) % f.n]) + err_o
+            if k:
+                s_a += min(max(v_e, 0.0) + self.ego_accel * tau, float(m['v_att'][int(s_a / f.ds) % f.n])) * 0.1
+            d_a = float(m['d_att'][int(s_a / f.ds) % f.n]) + err_e
+            if c['inside'] * (d_a - d_o) >= CAR_WIDTH + 0.1:
+                return float(tau)
+        return None
 
     def sb_predict(self, times):
         """SWITCHBACK: where the defender will be at `times` [s from now] if it drives the
@@ -720,12 +1235,17 @@ class Tactician:
         err = tr.d - float(m['d_def'][io])
         if abs(err) > 0.5:
             return None
-        s, d, ratio = np.empty(len(times)), np.empty(len(times)), max(tr.vs, 0.0) / max(float(m['v_def'][io]), 0.5)
+        # (its line's speeds for a car as slow in corners as it has been seen to be, if known:
+        # with the model's speeds scaled by what it drives at the apex, it was predicted to
+        # leave the corner that much slower too, and MPPI braked for a car that pulls away)
+        prof = self._def_profile()
+        v_line = m['v_def'] if prof is None else prof[0]
+        s, d, ratio = np.empty(len(times)), np.empty(len(times)), max(tr.vs, 0.0) / max(float(v_line[io]), 0.5)
         ratio = float(np.clip(ratio, 0.6, 1.4))
         s_k, t_k = tr.s, 0.0
         for k, t in enumerate(times):
             i = int(s_k / f.ds) % f.n
-            s_k += float(m['v_def'][i]) * ratio * (t - t_k)
+            s_k += float(v_line[i]) * ratio * (t - t_k)
             t_k = t
             s[k], d[k] = s_k, float(m['d_def'][int(s_k / f.ds) % f.n]) + err
         return s % f.length, d
@@ -826,6 +1346,19 @@ class Tactician:
             out[side] = np.maximum(self.pass_kappa, np.minimum(cap, grip))
         return out
 
+    def _opp_side(self, tr, side, idx):
+        """how far to `side` (+1 left, -1 right) the car ahead will be at the waypoints idx: where
+        it is now, or further that way where its line goes there -- for a car that has been seen
+        on the defender's line (the line model) in the last 40 s. A car that covered the inside
+        of the last corners covers it at the next one. (Levine, continuous laps with the car's
+        delays: 5 m before a corner the car ahead was on the raceline, the inside was "open",
+        0.78 m of room; the pass started, the car turned in to its early apex, and the ego was
+        between it and the inside wall: two contacts in four runs.)"""
+        m = self.sb_model
+        if m is None or not self.def_predict or self.t_last - self.def_seen > 40.0:
+            return side * tr.d
+        return np.maximum(side * tr.d, side * (m['d_def'][idx] + tr.d - float(m['d_def'][int(tr.s / self.f.ds) % self.f.n])))
+
     def _open_stretch(self, tr, side, s_from, span, need, kap_max, search):
         """the first `span` m of the opponent's path, starting at station s_from or up to `search` m
         after it, with `need` m of room on `side` of the car and no corner (|kappa| < kap_max, a
@@ -835,12 +1368,19 @@ class Tactician:
         the run is a corner with `side` as its inside) or None."""
         f = self.f
         idx = f.window(s_from, s_from + search + span + 6.0)
-        w = (f.w_left[idx] if side > 0 else f.w_right[idx]) - side * tr.d
+        w = (f.w_left[idx] if side > 0 else f.w_right[idx]) - self._opp_side(tr, side, idx)
         no_room, corner = w < need, np.abs(f.kappa[idx]) >= kap_max[idx]
         bad = np.r_[0, np.cumsum(no_room | corner)]
         m = min(int(np.ceil(span / f.ds)) + 1, len(idx))
         free = np.nonzero(bad[m:] - bad[:-m] == 0)[0]
         free = free[free * f.ds <= search + 1e-6]
+        if self.sb_model is not None and self.def_predict and self.t_last - self.def_seen <= 40.0 and no_room.any():
+            # Behind a car that covers the inside of corners, a stretch that opens only AFTER it
+            # has closed this side (its early apex) is not one to wait for next to it: the ego
+            # would be on that side when it comes over. (Levine: "opens in 1.7 m", the room
+            # behind the defender's apex of the next corner; the ego moved to the inside at
+            # once, the defender turned in, and the ego braked to 1 m/s at the apex.)
+            free = free[free <= int(np.argmax(no_room))]
         if len(free) == 0:
             return None
         i = int(free[0])
@@ -869,7 +1409,7 @@ class Tactician:
         'corner 0.94' (the curvature over the limit there) or both"""
         f = self.f
         idx = f.window(s_from, s_from + span)
-        room = float(np.min((f.w_left[idx] if side > 0 else f.w_right[idx]) - side * tr.d))
+        room = float(np.min((f.w_left[idx] if side > 0 else f.w_right[idx]) - self._opp_side(tr, side, idx)))
         over = np.abs(f.kappa[idx]) >= kap_max[idx]
         why = ([f'room {room:.2f} m'] if room < need else []) \
             + ([f'corner {float(np.max(np.abs(f.kappa[idx])[over])):.2f}'] if over.any() else [])
@@ -898,6 +1438,8 @@ class Tactician:
         self.changed = (state != self.state or side != self.side
                         or (state == self.FOLLOW and info.split(' (')[0] != self.info.split(' (')[0]))
         self.state, self.side, self.target, self.info = state, side, target, info
+        if state != self.FOLLOW:
+            self.keep = None
 
     def ref_offsets(self, s_ref, t_ref, v=4.0):
         """sideways shift [m] of reference points at stations s_ref reached after t_ref seconds:

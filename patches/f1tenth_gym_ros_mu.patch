@@ -1,0 +1,27 @@
+diff --git a/f1tenth_gym_ros/gym_bridge.py b/f1tenth_gym_ros/gym_bridge.py
+index ca4e37b..28af5f4 100644
+--- a/f1tenth_gym_ros/gym_bridge.py
++++ b/f1tenth_gym_ros/gym_bridge.py
+@@ -285,6 +285,10 @@ class GymBridge(Node):
+         self.declare_parameter('kb_teleop', True)
+         self.declare_parameter('scale', 1.0)
+         self.declare_parameter('vehicle_params', 'f1tenth')
++        # tire-road friction coefficient; 0 = the value of the vehicle parameter set (1.05 for
++        # f1tenth). Lower it for a slippery floor: the tires then give less side force per slip
++        # angle, and a car sent into a tight corner too fast is carried wide.
++        self.declare_parameter('mu', 0.0)
+         self.declare_parameter('async_mode', True)
+         # Flag to know whether to publish the sim time or not
+         # Has to be different than use_sim_time so we can still use real time to trigger timer callbacks
+@@ -325,6 +329,11 @@ class GymBridge(Node):
+             self.vehicle_params = get_f1fifth_vehicle_parameters()
+         else:
+             raise ValueError('vehicle_params should be either f1tenth, fullscale, or f1fifth.')
++        mu = float(self.get_parameter('mu').value)
++        if mu > 0.0:
++            import dataclasses
++            self.vehicle_params = dataclasses.replace(self.vehicle_params, mu=mu)
++            self.get_logger().info(f'tire friction coefficient set to {mu}')
+         self.wheel_radius = WHEEL_RADIUS * VEHICLE_MESH_SCALE[vehicle_params_key]
+ 
+         scale = self.get_parameter('scale').value

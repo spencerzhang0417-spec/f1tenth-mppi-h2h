@@ -261,6 +261,37 @@ ros2 launch mppi h2h_sim_launch.py map:=sbt_a raceline:=sbt_a_v6_raceline.csv pa
     car_params:='{"v_max": 6.0, "max_speed": 6.5}' start_gap:=3 start_s:=40 sync_start:=10 open_foxglove:=true
 ```
 
+### Levine hallway
+
+The same in a real building: the Levine hallway loop (1.67 m wide, four right-angle left
+corners, 8 m and 23 m straights). Any map in `mppi/maps` gets its raceline and lines with
+
+```bash
+scripts/sb_setup_map.sh levine          # line set levine_v4: corners 2 and 4
+```
+
+```bash
+scripts/sb_test.py levine --speeds 4 --approach 8 --tail 12 --opp-pace 0.8 --opp-straight 1.0
+```
+
+```bash
+scripts/sb_replay.py levine corner2 --speed 4 --opp-pace 0.8 --opp-straight 1.0 --approach 8 --tail 12
+```
+
+With the car's delays, every corner defended (line set `levine_v4all`), the defender as fast as
+the ego on the straights and slow in corners; the cars start at corner 4 and reach corner 2
+rolling, each loop ends after corner 3:
+
+```bash
+scripts/sb_replay.py levine corner2 --speed 4all --all --approach 24 --tail 18 --opp-straight 1.0 --opp-params '{"a_lat": 2.5}' --launch h2h_pass:=true --launch latency:=true
+```
+
+The switchback is set up for the second corner of each short side: the car ahead moves to the
+inside wall in the 8 m between the two corners, the ego stays outside, turns late and comes out
+of the corner on the inside with the 23 m straight ahead of it. `--opp-pace` is the pace of
+the car ahead (1 = equal). `mppi/waypoints/levine_v4_raceline_earlyapex.csv` is the defender's
+line as a whole lap, for an opponent car that should cover the inside.
+
 One measured run (lap times, overtakes, collisions, closest distance):
 
 ```bash
@@ -271,6 +302,66 @@ The head-to-head parameters are the `h2h_*` parameters of `mppi_node.py`; the fu
 launch arguments is at the top of
 [mppi/launch/h2h_sim_launch.py](mppi/launch/h2h_sim_launch.py).
 
+## On the car
+
+Not run on the car yet. What exists is the launch file, its rehearsal in the simulator and what
+a bag from the car says about it
+([test_results/car_rehearsal_2026-11-30](test_results/car_rehearsal_2026-11-30/summary.txt)).
+
+```bash
+ros2 launch mppi h2h_car_launch.py track:=<line set>                  # hold the deadman to drive
+```
+
+[h2h_car_launch.py](mppi/launch/h2h_car_launch.py) starts `pose_fusion_node.py` and
+`mppi_node.py` with the parameters of `car_launch.py` (race 2) plus what the head-to-head layer
+was developed with. Needs the car stack (VESC, `ackermann_mux`, laser, `/joy`) and the particle
+filter with its map server (`/pf/pose/odom`, `/map`) running, `jax` and `scipy` in the Python
+that runs the node.
+
+Three things are for the car only:
+
+| | |
+| --- | --- |
+| Deadman | The car drives only while joy button 8 is held (`deadman_button:=`, -1 = none). The car's `ackermann_mux` passes `/drive` without a button. |
+| Pose watchdog | No pose for 0.25 s: speed 0 is sent until poses come back. The pose fusion stops 0.3 s after the last particle-filter pose. |
+| Raceline check | More than 1.5 m from the raceline: the car stands and says so (raceline of another map, particle filter without a start pose). |
+
+One thing is different from race 2: the controller gets the **rear axle's** pose. The particle
+filter's pose is the laser's, and `car_launch.py` adds another 0.27 m to it for the laser
+(`lidar_offset`), so everything the scan saw was drawn 0.27 m too far ahead.
+
+**A line set for the track.** The raceline and the switchback lines have to be in the frame of
+the map the particle filter runs on:
+
+```bash
+cp <map>.yaml <map>.pgm mppi/maps/                       # the map from the car
+python3 scripts/lap_from_bag.py <bag of one lap> mppi/maps/<map>_centerline.csv
+SUFFIX=all ONLY=corner1,corner2 scripts/sb_setup_map.sh <map>          # -> <map>_v4all
+colcon build --packages-select mppi                      # on the car, after copying mppi/waypoints
+```
+
+`lap_from_bag.py` takes one lap of `/pf/pose/odom` driven by hand; `sb_setup_map.sh` prints the
+corners it finds (`ONLY` picks the ones that get switchback lines, the head of the script has the
+other knobs) and writes a picture of the lines next to them. Look at it before driving.
+
+**Step by step**, each one only after the one before is clean:
+
+1. `dry_run:=true`, alone, one lap by hand. The log line every 2 s must show a `control step`
+   well under 50 ms and `cars 0/0`. Record a bag and run `scripts/check_tracker_bag.py` on it:
+   whatever it lists stands on the track and is not on the map. Map it or move it.
+2. `dry_run:=true` behind the other car, both driven by hand. The log must show
+   `h2h FOLLOW`, `cars 1/1`; `/h2h/opp_track` is the tracked car, `/h2h/markers` the picture.
+3. `h2h:=false`, alone, deadman held: clean laps at the default pace (`v_max` 3, `a_lat` 1.69).
+4. `h2h_pass:=false` behind the other car: follows without touching.
+5. `switchback:=false`, then the full launch.
+
+The car to be passed can run the same package: `role:=defender` drives the early-apex line of
+the line set, 1.3 times slower through corners (`defender_slow:=`), without head-to-head logic.
+Two cars on one network need different `ROS_DOMAIN_ID`s: they both use `/drive` and `/scan`.
+
+`ros2 launch mppi h2h_sim_launch.py car_stack:=true ...` is the rehearsal: the same nodes and
+parameters with the car's topics remapped to the simulated car behind the delays.
+
 ## Where things are
 
 | Path | Content |
@@ -279,6 +370,9 @@ launch arguments is at the top of
 | `mppi/scripts/mppi_node.py` | MPPI controller, the moving-car cost, and the glue (`h2h_step`) |
 | `mppi/scripts/lines.py` | Alternative racing lines as offsets from the raceline, and their speed profiles |
 | `mppi/launch/h2h_sim_launch.py` | Two-car (up to four-car) simulation |
+| `mppi/launch/h2h_car_launch.py` | The real car: pose fusion + controller, deadman, watchdog |
+| `scripts/lap_from_bag.py`, `scripts/sb_setup_map.sh` | A new map: one driven lap -> raceline and switchback lines |
+| `scripts/check_tracker_bag.py` | The opponent tracker replayed on a bag from the car |
 | `scripts/optimize_raceline.py` | Minimum-lap-time raceline for a map |
 | `scripts/make_apex_lines.py` | Early-apex and late-apex lines per corner |
 | `scripts/make_test_track.py`, `scripts/sb_setup.sh` | Switchback test tracks: corners of different inside radius and width |
@@ -292,7 +386,7 @@ launch arguments is at the top of
 ## Status
 
 Work in progress, tested in simulation only; the head-to-head layer has not run on the
-real car yet.
+real car yet (the launch file for it and its rehearsal: [On the car](#on-the-car)).
 
 - At the last measured checkpoint the ego followed without contact in four 50 s runs
   (three behind a 0.92x defender, one behind an equal car), but did not complete an
@@ -328,6 +422,132 @@ real car yet.
   model's `gain_m` does not predict this well (it promises 1.5-2 m in `hairpin_wide`): choose
   the corners from a test like this one (`h2h_sb_corners`) rather than by `h2h_sb_min_gain`.
   One run per cell, on a computer that was also running another simulation.
+- Levine hallway in the simulator (top speed 4 m/s, corners 2 and 4, results in
+  `test_results/levine_2026-11-26/`): the switchback started in every run in which the car
+  ahead covered the inside (14 of 14) and in none in which it stayed on the raceline (4 of 4);
+  no contact. Against an equal car it gained nothing (2 runs); against a car at 0.9x, 0.8x
+  and 0.7x of the pace it got past in 12 of 12 runs, 10 of them by the switchback (in the two
+  0.7x runs at corner 4 the defender nearly stopped at a wall recess on its inside line, and
+  the ego passed it before the corner). With the same 0.8x car on the raceline and the pass on
+  the straights off, the ego stayed behind. Corner 2 is the clean one for a demo. The map is
+  the simulator's; the lines have to be made again on the car's own map.
+- Levine, later on 2026-11-26 (`test_results/levine_2026-11-26/corner_slow_defender/`): a
+  defender that is as fast as the ego on the straights but has to slow more for the corner
+  (`--opp-params '{"a_lat": 2.5}'`, 1.9 m/s at the apex instead of 2.6; 1.7 gives 1.6 m/s). The
+  entry timing was the missing piece: the ego now loses the time it is early BEFORE the corner
+  and reaches the point where the two lines are a car's width apart at its own line's speed.
+  Corner 2: in front 4.6-4.9 m after the apex in 3 of 3 runs (3.3 m against the 1.6 m/s
+  defender); the same car on the raceline is only followed. Against a defender with the ego's
+  own cornering speed it still does not get past, and corner 4 (wall recess) did not work.
+  The test tracks were rerun: `tight_wide` (5, 6 m/s), `square_mid` and `acute_wide` (6 m/s)
+  all overtaken, 5-7 m after the apex.
+- Straight-line pass ON in Levine (`test_results/levine_2026-11-26/pass_on/`; the switchback
+  tests above run with `h2h_pass:=false`). A standing start behind a car that sets off 0.8 s later
+  was read as "2.7 m/s slower": the ego pulled out at once and the two went into corner 1 side by
+  side, contact in 6 of 8 runs. The pace of a car now counts only while it is not gaining speed
+  hard (tracker: `Track.af`, tactician: `pace_accel` 0.8 m/s^2, steady for 0.3 s); until then it
+  is taken for a car as fast as the raceline. Same 8 runs after that: no contact; 0.7x and 0.85x
+  cars overtaken (on the defending line by the switchback, 3-5 m after the apex), equal cars
+  followed. One run each, no delays (`latency:=false`).
+- Repeats and the car's delays, Levine corner 2 against a defender that is slow in the corner
+  (`test_results/levine_2026-11-26/latency/`). Without delays the overtake is decided by 0.1-0.3 m:
+  the corner gains about 1.25 m of the 1.4 m the ego starts behind, then both cars are at top
+  speed; in a replay with the viewer open (busy machine) 16 of 32 loops got past. One cause is
+  fixed: a straight-line pass that started just before the corner and put the ego on the inside
+  (no pass is started from 3 m before a switchback corner's decision stretch on; 5 of 6 after
+  that, quiet machine). The other is the margin itself. With the car's delays (`latency:=true`,
+  the ego only) 0 of 6: the ego arrives 2.8-3.3 m behind instead of 1.3, gains 1.1-2.3 m in the
+  corner and stays behind; on the 6 m/s test tracks it is more than 3 m back and the switchback
+  does not start. Triggers correct and no contact in all 14 runs with delays.
+- With the car's delays, 2026-11-28 (`test_results/levine_2026-11-28_delays/`; every corner
+  defended on the early apex, the defender as fast as the ego on the straights and slow in corners,
+  `a_lat` 2.5 against 4.3; the ego with `latency:=true`, straight-line pass on). Before: 177 laps in
+  the replay, the ego in front in 5, wall or car contact in 36 (after a switchback that ended
+  0.8 m short the ego stayed next to the defender's rear wheel down the straight and was there
+  when that car turned in to the next corner; before corner 4 it went around the defender's tail
+  into a wall recess on the inside). Now, no contact in any of the short series below. A long
+  run does not confirm these numbers: the replay left open overnight (1499 passes of the rolling
+  approach, Foxglove bridge on, machine loaded) had the ego in front in 818 (55 %) and 8 contact
+  events, 5 of them at s 37 where the place is taken; see `summary.txt`:
+
+  | series (with delays unless noted) | runs | ego in front |
+  |---|---|---|
+  | rolling approach to corner 2 (`--approach 24 --tail 18`) | 16 | 15 |
+  | standing start 10 m before corner 2, one lap | 16 | 8 |
+  | three laps on end (`--tail 157`) | 8 | 7 |
+  | the same lap without delays | 8 | 8 |
+  | defender 0.85x everywhere, rolling | 8 | 8 (at corner 2's exit) |
+  | defender equal everywhere, rolling | 8 | 0 |
+  | car ahead on the raceline, not defending | 6 | 0, no switchback started |
+
+  How the place is taken: the switchback at corner 2 brings the ego out of the corner on the
+  inside, 0.4-0.7 m behind the defender (2 m and more before); the two drive the 23 m straight at
+  the same 4 m/s, the ego next to the defender's rear; the defender brakes first for corner 3, the
+  ego is next to it then and has the inside. The ego gets in front 19 m after corner 2's apex, in
+  the braking zone of corner 3, never between the apex and the end of corner 2's own zone
+  (without delays, 2 of 8 laps do). A lap that comes out 0.8 m or more behind drops back before
+  corner 3 and tries again.
+  What changed in the head-to-head layer: the timing of the turn-in from the defender's own
+  corner speeds, learned at the corners it was followed through; a time for the ego that counts
+  its delays; a distance behind the defender at the turn-in that grows with the closing speed;
+  the defender's inside closed until its apex; no pass towards the side a defender is about to
+  cover; next to a car before a corner, one decision: keep the place (close enough, and the car
+  is slow in corners) or get behind it in time.
+- With the car's delays, 2026-11-29 (`test_results/levine_2026-11-29_delays/`, same cars and
+  command): the numbers of the day before did not hold. 40 headless passes of the rolling
+  approach on a quiet machine had the ego in front in 22, like the 55 % of the overnight replay.
+  Three causes, from the per-step logs of those 40, and after them:
+
+  | series (with delays unless noted) | runs | ego in front | contacts |
+  |---|---|---|---|
+  | before, rolling approach | 40 | 22 | 0 |
+  | rolling approach to corner 2 (`--approach 24 --tail 18`) | 40 | 40 | 0 |
+  | standing start 10 m before corner 2, one lap | 16 | 16 | 0 |
+  | three laps on end (`--tail 157`) | 8 | 8 | 0 |
+  | rolling approach, no delays | 16 | 16 (9 at corner 2's exit) | 0 |
+  | standing start, no delays | 8 | 8 (4 at corner 2's exit) | 0 |
+  | defender 0.85x everywhere | 8 | 8 (at corner 2's exit) | 0 |
+  | defender equal everywhere | 8 | 0 | 0 |
+  | car ahead on the raceline, not defending | 6 | 0, no switchback started | 0 |
+
+  1. How slow the defender is in corners (`corner_slow`) came from the slowest speed it was seen
+     at, 1.28-1.38 for a car that is 1.31, rounded to 5 %; 0.05 too high is a defender expected
+     0.07 s later at the turn-in, an ego that waits for it, 0.3-0.5 m more behind out of the
+     corner (r = 0.83 between the estimate and the exit gap). Now from the time the car takes
+     through each corner, per corner (`_corner_time`): 1.320-1.328 over 40 passes.
+  2. The car ahead is taken out of the scan for the static obstacle code. Its beams got the
+     neighbouring beams' ranges, and at the turn-in that left something behind the car that is
+     not on the map: 5 switchbacks in 20 braked from 2.5 to 1.9 m/s at the apex. Now those beams
+     get the map's wall (`mask_scan`), and a "narrow gap" behind a moving car is not braked for.
+  3. The same artefact had been slowing the ego before the turn-in, which it needs: there it
+     gets in line behind a car at 1.5 m/s. That speed is now planned (`_sb_timing`): from where
+     the defender will be by then, braked for at 2.3 m/s^2, commanded 0.3 s ahead of the car.
+
+  Where the place is taken has not changed: out of corner 2 the ego is on the inside 0.36-0.72 m
+  behind (median 0.54), next to the defender down the straight at the same 4 m/s, in front when
+  that car brakes for corner 3 (s 36.2-37.0). With equal top speed and acceleration that is what
+  this corner gives: on time at the cut-back and at its line's speed, the line model has the ego
+  0.2-0.4 m behind where the lines rejoin. Without delays it is 0.1 m closer, and in half of the
+  runs the defender lifts when the ego is level with it; those are finished at corner 2's exit.
+  One test-track verdict differs, `sbt_a` 5 m/s `tight_wide`: not past in 6 of 6 (2 of 6 past
+  with the code before). The ego is the same 0.23-0.33 m behind 4 m after the apex in all 12;
+  in the two it got past, the defender lifted there.
+  Watching it live costs CPU the cars need: with the Foxglove viewer free on a 4-core machine
+  the ego was in front in 4 of 7 passes (its controller stalled 0.1-0.4 s at a time); with the
+  viewer on one CPU and the simulation on the other three, which `sb_replay.py` now does, 16 of
+  17. No long run (hundreds of passes) of the final code yet.
+- Race map with the car's delays, 2026-11-29 (`test_results/race2_2026-11-29_delays/`; the same
+  defender, 8 runs of 3.6 laps): not past in any run, no contact; without delays in front in 5
+  of 8, at corner 2's exit. The switchback starts at corner 2 on every lap and gains 1.4 m, with
+  or without delays; with delays the ego begins it 2.5 m behind instead of 1.4 m (it follows that
+  much further back out of corner 1, and the two corners are 4 m apart) and is 1.1 m behind at
+  its best. The Levine changes of the same day change nothing here.
+  Following closer does not change it either: with `h2h_follow_decel` 2.0 instead of 1.0 the ego
+  is 0.3-0.4 m closer everywhere and still not past (2 of 8 with `h2h_follow_time` 0.1 as well),
+  and behind a car as fast as itself in Levine it then gets within 0.06-0.23 m of that car's rear
+  corner at corner 4, so the default stays. What is missing is in the corner: with delays the
+  ego turns in 0.2-0.3 s late on a line that is at the steering limit, and does not come out
+  next to the defender.
 - Judging corners by the speed actually driven there (`h2h_grip_use`) is off by default:
   it enabled a pass on the inside into a hairpin, but also caused a crash in testing.
 
