@@ -1,0 +1,51 @@
+Race map (race2_map_edited, lap 24.2 m, two left corners with apexes at s 5.6 and 14.9), 2026-11-29.
+Line set race2_raceline_opt (4 m/s), under the name the replay script expects: race2_map_edited_v4_raceline.csv
+and race2_map_edited_v4_raceline_apex.json are copies of race2_raceline_opt.csv / race2_raceline_opt_apex.json.
+Defender: early apex at both corners, as fast as the ego on the straights, opp a_lat 2.5 (ego 4.3), no delays.
+Ego: straight-line pass on, switchback at both corners. Each run: standing start at s 20.8, 3 m behind the
+defender, then 3.6 laps. Headless, nothing else running.
+Command: scripts/sb_replay.py race2_map_edited corner1 --speed 4 --all --approach 3 --tail 72.6 --opp-straight 1.0
+         --opp-params '{"a_lat": 2.5}' --launch h2h_pass:=true [--launch latency:=true] --no-foxglove --loops 8
+
+                                              runs  ego in front  contacts
+r2_lat      with the car's delays               8        0           0
+r2_lat_old  the same, code of the morning       8        0           0
+r2_nolat    no delays                           8        5           0   (at corner 2's exit, s 17-19)
+
+With delays the switchback starts at corner 2 on every lap (32 in 8 runs) and never at corner 1; the gap
+to the defender through corner 2, median of 24 passages (centre to centre along the raceline):
+              s = 11    14 (turn-in)    17     19
+  with delays   2.54      1.65        1.11   1.26     (the code of the morning: 2.60 1.67 1.13 1.25)
+  no delays     1.41      1.15        0.13   in front
+The corner gains the ego 1.4 m with delays and 1.3 m without; what differs is where it starts from. With
+delays it follows 2.2-2.6 m behind out of corner 1 (follow_time 0.2 s, follow_decel 1.0, react_time 0.35),
+without them 1.4-1.6 m (0.1 s, 2.0, 0.1), and there are 4 m of straight between the two corners to make
+that up. It is never next to the defender, so there is nothing to finish at corner 1's braking zone either.
+Today's changes for Levine (corner_slow from passage times, the masked car's beams, the planned turn-in
+speed) change nothing here: the ego is not early or late at the turn-in, it is too far back to begin with.
+
+A shorter following distance with delays (same day; the ego's parameters through sb_replay.py --ego-params):
+
+                                                       race map: in front  contacts | gap at s = 5 (corner 1)  11    14    17
+r2_lat   h2h_follow_decel 1.0, follow_time 0.2 (default)        0 of 8        0     |        1.87             2.54  1.65  1.11
+r2_d20   h2h_follow_decel 2.0                                   0 of 8        0     |        1.60             2.15  1.44  1.02
+r2_new   the same, as the default for a while                   0 of 8        0     |        1.62             2.16  1.44  1.01
+r2_ft    h2h_follow_decel 2.0, h2h_follow_time 0.1              2 of 8        0     |        1.52             1.94  1.36  0.99
+r2_nolat no delays (2.0, 0.1, react_time 0.1)                   5 of 8        0     |        1.32             1.41  1.15  0.13
+While following (in line, FOLLOW) the ego is never closer than 0.58 m bumper to bumper with 1.0, 0.46 m with
+2.0, 0.32 m with 2.0 and 0.1 s.
+What holds the ego back through corner 1 is the braking term of the following law, sqrt(v_o^2 + 2 a free),
+with a = 1.0 m/s^2. With 2.0 it is 0.3-0.4 m closer everywhere, and that is not what is missing: from the
+turn-in of corner 2 to its exit the ego without delays gains 1.0 m on the defender and the ego with delays
+0.4 m, from any distance. It turns in 0.2-0.3 s late (steering 0.14-0.16 where the other steers 0.25 at s 14),
+is 0.3-0.4 m outside of where the other is at s 16 (d -0.2 against +0.15; the late-apex line is at +0.3) and
+stays in line behind the defender instead of coming out next to it. The line is at the steering limit there
+(radius 1.1 m at 2.2 m/s).
+
+Levine with h2h_follow_decel 2.0 (levine_decel2_*.txt): rolling 20 of 20, standing start 15 of 16, three laps
+8 of 8, no contact, exit gap as before (median 0.53). Behind the EQUAL defender, 8 runs: no contact, not past,
+but in 6 of them the ego was 0.06-0.23 m off that car's rear corner at the apex of corner 4 (it reaches that
+switchback from 1.8 m at 3.9 m/s; with 1.0 it is 3.8 m behind there and nothing of the kind happens).
+So h2h_follow_decel stays 1.0. A lead for a car ahead that is gaining speed (its acceleration times the
+delay, added to the cap) was tried with 2.0 and changed nothing measurable (gap at s 9: 1.80 against 1.87);
+taken out again.

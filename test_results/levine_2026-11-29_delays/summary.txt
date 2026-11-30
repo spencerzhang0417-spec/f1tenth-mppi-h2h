@@ -1,0 +1,59 @@
+Levine, line set levine_v4all (every corner defended on the early apex), top speed 4 m/s. 2026-11-29.
+Defender: as fast as the ego on the straights, slow in corners (opp a_lat 2.5; ego 4.3), no delays.
+Ego: the car's delays (latency:=true) unless noted, straight-line pass on, switchback at corners 2 and 4.
+Command: scripts/sb_replay.py levine corner2 --speed 4all --all --opp-straight 1.0 --opp-params '{"a_lat": 2.5}'
+         --launch h2h_pass:=true --launch latency:=true --no-foxglove --loops N [--approach .. --tail ..]
+One line per run in the .txt files, as sb_replay.py prints it. All headless, nothing else running.
+In the three-lap runs (--tail 157) a gap of +21 m "not past" is the ego 40 m in front (the gap is
+wrapped at half a lap): v_cont is 8 of 8 in front, every one from the first lap on.
+
+                                                        runs  ego in front  contacts
+h_base      before today's changes, --approach 24 --tail 18   40      22           0
+            (the replay left open the night before, same code: 1499 passes, 818 in front, 8 contacts)
+v_roll      rolling approach, --approach 24 --tail 18         40      40           0
+v_lap       standing start 10 m before corner 2, one lap      16      16           0
+v_cont      three laps on end, --tail 157                      8       8           0
+v_nolat     rolling approach, no delays                        16      16           0   (9 at corner 2's exit, s 21.5-24.4)
+v_nolat_lap standing start, no delays                           8       8           0   (4 at corner 2's exit)
+v_085       defender 0.85x everywhere, standing start           8       8           0   (at corner 2's exit, s 24.5-26.0)
+v_equal     defender equal everywhere (a_lat 4.3)               8       0           0   (3.8-3.9 m behind, as before)
+v_raceline  car ahead on the raceline, not defending            6       0           0   (no switchback started)
+sbt_a_regression.json  scripts/sb_test.py sbt_a --speeds 5,6 (no delays), 16 cases: triggers and contacts as
+            on 2026-11-28; one verdict differs, 5 m/s tight_wide defend: "not past" (was "ok"). Repeated 6 times
+            each: 0 of 6 now, 2 of 6 with the code before (sbt_a_v5_tight_wide_x6*.txt). In all 12 runs the ego is
+            the same 0.23-0.33 m behind 4 m after the apex; in the 2 it got past, the DEFENDER lifted there
+            (4.5 -> 3.5 m/s). The verdict of this case is that car's reaction, not the ego's driving.
+
+With delays the place is still taken in the braking zone of corner 3, not at corner 2's exit:
+out of corner 2 the ego is on the inside 0.36-0.72 m behind (median 0.54, 64 passes; 0.4-1.5 m and more
+before), side by side down the 23 m straight at the same 4 m/s (it loses about 0.1 m there), and in front
+when the defender brakes for corner 3 (s 36.2-37.0). Never in front between corner 2's apex and the end of its zone with delays.
+Without delays the ego is 0.1 m closer at the exit, and in half of the runs the defender lifts when the
+ego is level with it: those are the passes finished at corner 2's exit.
+
+What was wrong (40 baseline passes, per-step logs):
+1. corner_slow (how much slower than the line model the defender takes corners) came from the slowest
+   SPEED it was seen at: 1.28-1.38 for a car that is 1.31, and rounded to 5 %. The exit gap followed it
+   with r = 0.83: 0.05 too high = the ego waits 0.07 s for the defender at the turn-in = 0.3-0.5 m further
+   behind out of the corner. Now from the TIME the car takes through each corner zone, per zone, between
+   the 5 % profiles: 1.320-1.328 over 40 passes, its time to the turn-in predicted to +-0.02 s.
+2. The car ahead is taken out of the scan before the static obstacle code sees it; its beams got the
+   ranges of the neighbouring beams. At the turn-in that left something on the path behind the car that
+   is not on the map: a "narrow gap" brake and obstacle cost, 5 switchbacks in 20 braking from 2.5 to
+   1.9 m/s at the apex. Now the beams get the map's wall behind the car: none in 40.
+   The same shadow, 4 m ahead, had been taking 15 % off the speeds 1.5 m before the turn-in in most
+   passes; without it the ego arrived 0.3 m/s too fast (4 of 13 in front).
+3. So the speed at the turn-in is planned: where the defender will be when the ego gets there, its
+   speed, what closes the gap in 0.5 s; braked for at 2.3 m/s^2 and commanded 0.3 s ahead of where the
+   car is (a limit given for where it is now was 0.5 m/s behind the car: 8 of 20).
+4. Time held back at the start only beyond 0.05 s early (was: all of it).
+
+First pass behind a car (nothing learned yet about its corners; the first pass of each series): in front
+in all five of today's series with a slow-cornering defender, with and without delays. The zone value of
+a corner exists from the second time through it.
+Live replay with the Foxglove viewer (4 cores): with the viewer free to use every CPU the ego's controller
+stalled for 0.1-0.4 s at a time and the ego was in front in 4 of 7 passes; with the viewer and its bridge on
+one CPU and the simulation on the other three (sb_replay.py --viewer-cpus 1, the default now) 16 of 17, no
+contact, exit gaps 0.4-0.7 m, still 9 stalls of 0.10-0.16 s (and one of 0.68 s on the start line).
+Not done: corner 4's switchback not looked at again (in v_cont the ego is in front before it gets there);
+no long run (hundreds of passes) of the final code.

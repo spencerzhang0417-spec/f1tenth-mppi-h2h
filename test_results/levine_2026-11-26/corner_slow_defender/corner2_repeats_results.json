@@ -1,0 +1,78 @@
+[
+ {
+  "track": "levine",
+  "corner": "corner2",
+  "opp": "defend",
+  "finished": true,
+  "contacts": [],
+  "ego_collisions": 0,
+  "opp_collisions": 0,
+  "gap_decide": 1.2,
+  "v_decide": 2.57,
+  "v_opp_decide": 2.68,
+  "gap_corner_end": -1.7,
+  "gap_final": -4.2,
+  "min_dist": 0.56,
+  "overtook": true,
+  "run_time": 21.1,
+  "passed_after_apex": 4.6,
+  "triggered": true,
+  "sb_from": 11.04,
+  "sb_to": 25.26,
+  "states": [
+   "FREE",
+   "FOLLOW",
+   "SWITCHBACK",
+   "FREE"
+  ],
+  "events": [
+   "FOLLOW too slow (dv 2.7 m/s)",
+   "SWITCHBACK corner2: opponent +0.14 m inside, gap +1.3 m, entry speed 2.7 of 4.0 m/s"
+  ],
+  "given_up": false,
+  "log_rows": 2433,
+  "v_max": 4.0,
+  "tag": "levine_v4_corner2_defend_1",
+  "gain_model": 1.45,
+  "armed": true,
+  "verdict": "ok"
+ },
+ {
+  "track": "levine",
+  "corner": "corner2",
+  "opp": "defend",
+  "finished": true,
+  "contacts": [],
+  "ego_collisions": 0,
+  "opp_collisions": 0,
+  "gap_decide": 1.2,
+  "v_decide": 2.56,
+  "v_opp_decide": 2.64,
+  "gap_corner_end": -1.6,
+  "gap_final": -4.6,
+  "min_dist": 0.57,
+  "overtook": true,
+  "run_time": 20.0,
+  "passed_after_apex": 4.9,
+  "triggered": true,
+  "sb_from": 11.1,
+  "sb_to": 25.27,
+  "states": [
+   "FREE",
+   "FOLLOW",
+   "SWITCHBACK",
+   "FREE"
+  ],
+  "events": [
+   "FOLLOW too slow (dv 2.7 m/s)",
+   "SWITCHBACK corner2: opponent +0.16 m inside, gap +1.3 m, entry speed 2.7 of 4.0 m/s"
+  ],
+  "given_up": false,
+  "log_rows": 2512,
+  "v_max": 4.0,
+  "tag": "levine_v4_corner2_defend_2",
+  "gain_model": 1.45,
+  "armed": true,
+  "verdict": "ok"
+ }
+]

@@ -1,0 +1,6 @@
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.50 -> +0.30 -> +1.20 m, closest 0.56 m, contacts 0/0
+sbt_a_v5_tight_wide_defend_2           not past           trigger True  gap +1.40 -> +0.20 -> +0.30 m, closest 0.54 m, contacts 0/0
+sbt_a_v5_tight_wide_defend_3           not past           trigger True  gap +1.40 -> +0.30 -> +1.10 m, closest 0.53 m, contacts 0/0
+sbt_a_v5_tight_wide_defend_4           ok                 trigger True  gap +1.40 -> -0.90 -> -1.90 m, closest 0.57 m, contacts 0/0, in front +6.1 m after the apex
+sbt_a_v5_tight_wide_defend_5           not past           trigger True  gap +1.40 -> +0.30 -> +1.10 m, closest 0.51 m, contacts 0/0
+sbt_a_v5_tight_wide_defend_6           ok                 trigger True  gap +1.50 -> -0.70 -> -1.90 m, closest 0.58 m, contacts 0/0, in front +6.6 m after the apex

@@ -1,0 +1,55 @@
+Rehearsal of the car's launch file in the simulator, and what a bag from the car says. 2026-11-30.
+Nothing here ran on the car.
+
+1. h2h_car_launch.py as it is, behind the car's delays (h2h_sim_launch.py car_stack:=true)
+   The ego is the two nodes and the parameters of h2h_car_launch.py with the car's topic names remapped:
+   /pf/pose/odom = the LASER's pose 0.12 s late at 16 Hz, /odom = speed, /sensors/imu/raw in deg/s, /scan
+   at 15 Hz, /joy with the deadman held, /drive 0.17 s late. Levine, line set levine_v4all, defender slow
+   in corners, rolling approach (sb_replay.py levine corner2 --speed 4all --all --approach 24 --tail 18
+   --opp-straight 1.0 --launch h2h_pass:=true --launch latency:=true --launch car_stack:=true), headless.
+
+                                                               runs  ego in front  contacts
+   c_race  v_max 4, a_lat 4.3 (opp 2.5), ego yaw_gain 0.87        8       8           0
+   c_car   v_max 3, a_lat 1.69 (opp 0.98), a_lon 2.53: the
+           launch file's own pace and yaw_gain 1.0                 8       8           0
+   (the simulator's own configuration, 2026-11-29: 40 of 40 at v_max 4)
+   In all 16 the place is taken after corner 2, as before; one line per run in c_race.txt / c_car.txt.
+   The simulator's own configuration again after today's changes (they are off there), same command without
+   car_stack: 5 of 6, no contact. In the pass that failed the ego first tried a straight-line pass before
+   corner 1 ("PASS left: gap +3.3 m, dv 1.7 m/s") and gave it up 0.8 s later; it then came to corner 2 at
+   2.9 m instead of 2.4-2.6 m and out of it 0.8 m behind instead of 0.5 m. The same attempt is in 1 of
+   the 16 passes above (still in front) and in 3 of about 350 switchbacks in the logs of 2026-11-29.
+   So with the delays: 21 of today's 22 passes in front, and that attempt is a way to lose one.
+
+2. The three things that are for the car only, same rehearsal, one car, 3 m/s
+   no /joy at all                  commands flow with speed 0, the car stands
+   deadman released at 3.0 m/s     speed 0 commanded after 0.07 s
+   /joy stops at 3.0 m/s           speed 0 commanded after 0.33 s (deadman_timeout 0.3)
+   held again                      above 1.5 m/s after 0.9 s
+   pose source frozen at 2.9 m/s   speed 0 commanded after 0.35 s (pose_timeout 0.25); driving again when it is back
+   raceline of another map         "the pose is 13.4 m from the raceline (limit 1.5 m)", speed 0
+   dry_run:=true                   commands on /mppi/drive_dry only, the car stands
+   role:=defender, 45 s            1.1-3.0 m/s on the early-apex line, no contact
+   fused_pose:=false, 45 s         1.6-3.0 m/s, no contact
+   (How long the car takes to stand is the simulator's braking, not the car's: not measured.)
+
+3. Bag wobble_1102_1939 (the car on the race 2 track, 2 m/s average, no other car)
+   - The particle filter's pose is the laser's: it publishes tf map -> laser, and the scan's end points lie
+     3.8 cm from the map's walls with the laser AT the pose (pose 0.08-0.12 s older than the scan's stamp)
+     and 6.4-7.7 cm with the laser 0.27 m ahead of it. car_launch.py has lidar_offset 0.27 on that pose.
+   - Yaw rate against the bicycle model with the commanded steering 0.15 s earlier: 1.02 over the bag;
+     left turns 1.19-1.25 and right turns 0.87-0.97 below 2.5 m/s^2 (the servo's centre is off to the left),
+     1.01 / 0.71 at 2.5-4 m/s^2.
+   - Longest gap between two messages: particle filter 0.11 s, scan 0.08 s, gyro 0.06 s, VESC speed 0.34 s.
+   - The tracker (scripts/check_tracker_bag.py), 55 s of driving: 4.3 % of the returns within 6 m are not on
+     a wall of the map; 37 objects confirmed, at the same places lap after lap; 26 of them counted as a
+     MOVING car in some scans (232 of 810 scans had one). What they were is not known (obstacles of that
+     day, people; one drove ahead at 2-3 m/s for 3 s). Counting a track as moving only after it has come
+     0.5 m along the track leaves 9 objects / 102 scans, 0.8 m: 6 / 79. Not changed in the tracker: there is
+     no recording with a real car ahead to see what such a rule costs.
+   - scripts/lap_from_bag.py + scripts/sb_setup_map.sh on this bag and map: a 28.6 m lap of the car's poses
+     -> raceline and line set written (pipeline for a new map, not a line set to drive).
+
+Not known until the car runs it: the control step time on the Jetson with the head-to-head layer (the
+log line "control step ... ms"; the delays here assume 45 ms), how a real car's rear looks to the tracker,
+how hard the car brakes on speed 0.

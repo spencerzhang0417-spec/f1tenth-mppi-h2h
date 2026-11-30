@@ -1,0 +1,9 @@
+race2_map_edited_v4 corner1,corner2: both cars at v_max 4.0 m/s, the car ahead covers the inside; launch log /tmp/sb_replay_186762.log
+pass  1: switchback started, gap +1.6 m before the corner -> -9.7 m after it (the ego is in front), contacts 0/0   [1 of 1 in front]
+pass  2: switchback started, gap +1.6 m before the corner -> -9.8 m after it (the ego is in front), contacts 0/0   [2 of 2 in front]
+pass  3: switchback started, gap +1.6 m before the corner -> -9.8 m after it (the ego is in front), contacts 0/0   [3 of 3 in front]
+pass  4: switchback started, gap +1.7 m before the corner -> -9.8 m after it (the ego is in front), contacts 0/0   [4 of 4 in front]
+pass  5: switchback started, gap +1.6 m before the corner -> +7.7 m after it (not past), contacts 0/0   [4 of 5 in front]
+pass  6: switchback started, gap +1.6 m before the corner -> +7.7 m after it (not past), contacts 0/0   [4 of 6 in front]
+pass  7: switchback started, gap +1.6 m before the corner -> -9.6 m after it (the ego is in front), contacts 0/0   [5 of 7 in front]
+pass  8: switchback started, gap +1.6 m before the corner -> +7.7 m after it (not past), contacts 0/0   [5 of 8 in front]

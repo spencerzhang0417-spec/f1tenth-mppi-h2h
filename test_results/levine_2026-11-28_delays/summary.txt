@@ -1,0 +1,32 @@
+Levine, line set levine_v4all (every corner defended on the early apex), top speed 4 m/s.
+Defender: as fast as the ego on the straights, slow in corners (opp a_lat 2.5; ego 4.3), no delays.
+Ego: the car's delays (latency:=true) unless noted, straight-line pass on, switchback at corners 2 and 4.
+Command: scripts/sb_replay.py levine corner2 --speed 4all --all --opp-straight 1.0 --opp-params '{"a_lat": 2.5}'
+         --launch h2h_pass:=true --launch latency:=true --no-foxglove --loops N [--approach .. --tail ..]
+One line per run in the .txt files, as sb_replay.py prints it. In the three-lap runs (--tail 157) a
+gap of +21 m "not past" is the ego 40 m in front (the gap is wrapped at half a lap).
+
+before (crash_lat.txt)         30 laps: ego in front 0, laps with ego contact 7
+                               (the replay the user watched: 177 laps, in front 5, contact in 36)
+g_lat_roll   --approach 24 --tail 18   16 runs: in front 15, contacts 0
+g_lat_lap    --approach 10 --tail 33   16 runs: in front  8, contacts 0   (standing start 10 m before corner 2)
+g_lat_cont   --tail 157 (3 laps)        8 runs: in front  7, contacts 0
+g_nolat_lap  no delays                  8 runs: in front  8, contacts 0
+f_lat_085    defender 0.85x, no a_lat   8 runs: in front  8, contacts 0   (at corner 2's exit, s 24.5-27.4)
+f_lat_equal  defender equal             8 runs: in front  0, contacts 0
+f_lat_raceline  car ahead not defending 6 runs: in front  0, contacts 0, no switchback started
+sbt_a_regression.json  scripts/sb_test.py sbt_a --speeds 5,6 (no delays): verdicts as on 2026-11-23
+
+Where the ego gets in front: in the braking zone of corner 3 (s 36.2-37.0), 19 m after corner 2's apex,
+after leaving corner 2 on the inside 0.4-0.7 m behind the defender; never between corner 2's apex and the
+end of its zone with delays (without delays in 2 of 8 laps, at s 22.4-22.5).
+f_ runs: one version earlier than g_ (before the keep-or-drop decision was made only once).
+
+Long run, 2026-11-28/29 (the replay left open overnight, same command as g_lat_roll but with the
+Foxglove bridge running and the machine loaded: load average 8-10 on 4 cores):
+  1499 passes: in front 818 (55 %), 8 contact events (28 ego / 8 opponent contact lines in the launch log)
+  contacts at s 37.0 (5 events, corner 3's braking zone, where the place is taken), s 29.7, 31.4, 24.1
+  passes not in front end 1.2-1.6 m behind (median 1.3)
+So the 15 of 16 above does not hold over a long run on a loaded machine, and "no contact" does not
+either (about 1 pass in 190). Not separated yet: how much is the load (the simulator and both
+controllers late) and how much is the true rate.
