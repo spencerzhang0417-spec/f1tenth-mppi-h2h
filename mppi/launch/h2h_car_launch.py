@@ -36,8 +36,11 @@ Different from race 2 on purpose:
   - Speed commands from the speed the car will have when the command arrives (speed_cmd_predicted),
     the obstacle grid from the map (use_map_prior), walls not braked for (slow_ignore_walls).
 
-The pace (v_max, a_lat, a_lon) defaults to what the car has driven (car_launch.py, top speed
-lowered to 3 m/s). The simulator runs were at v_max 4, a_lat 4.3, a_lon 2.5.
+v_max and a_lon default to what the car has driven (car_launch.py, top speed lowered to 3 m/s).
+a_lat defaults to 3.7: 0.8 x the cornering limit measured on the floor of 2026-11-30 (steady
+circles by hand at full lock, bags grip_left / grip_large_servo: 4.5-4.9 m/s^2, the radius opens
+above ~3.9). Race 2 ran a_lat 1.69 (car_launch.py); on another floor measure again or start lower
+(a_lat:=2.5). The simulator runs were at v_max 4, a_lat 4.3, a_lon 2.5.
 """
 import importlib.util
 import json
@@ -62,7 +65,7 @@ ARGUMENTS = [
     ('switchback', 'true', 'false: no switchback (follow, pass on straights)'),
     ('sb_corners', '', "switchback only in these corners of the line set, e.g. 'corner2' ('' = all it has)"),
     ('v_max', '3.0', '[m/s] top speed'),
-    ('a_lat', '1.69', '[m/s^2] cornering'),
+    ('a_lat', '3.7', '[m/s^2] cornering (0.8 x the limit measured in steady circles, 4.5-4.9)'),
     ('a_lon', '2.53', '[m/s^2] accelerating / braking'),
     ('defender_slow', '1.3', 'role:=defender: this many times slower through corners than a_lat gives'),
     ('deadman_button', '8', 'joy button to hold while driving (8 = left trigger of the 8BitDo pad); -1 = none'),
@@ -82,6 +85,23 @@ H2H_CAR = {
     'slow_ignore_walls': True,     # slow down for obstacles, not for the walls of the map
     'speed_cmd_predicted': True,   # speed command from the speed the car has when it arrives
     'h2h_start_hold': 0.0,
+    # steering limit: what the servo has. vesc.yaml (gain -1.05, offset 0.54, servo 0.10..0.94, 0.02
+    # inside the travel measured on a stand, 2026-11-30) allows +0.419 rad (left) .. -0.381 (right);
+    # the driver clips anything beyond that (it logs each one). NOT driven yet beyond +-0.34: at
+    # 0.34 by hand (bags grip_left / grip_large_servo) the radius at low speed was 0.82 m left,
+    # 0.92 m right (the bicycle model: 0.93 m). car_launch.py has race 2's 0.25 right / 0.32 left
+    'max_steer': 0.38,
+    'max_steer_left': 0.41,
+    'max_steer_right': 0.38,
+    # the model's turn per side: driven radius at low speed against 0.33 / tan(command), by hand at
+    # full lock on 2026-11-30 (bags grip_left, grip_large_servo, radius_041):
+    #   left   0.30 rad 0.90 m (x1.19)   0.34 rad 0.82 m (x1.14)   0.41 rad 0.71 m (x1.07, ~1 s of data)
+    #   right  0.30 rad 1.07 m (x1.00)   0.34 rad 0.92 m (x1.01)   0.381 rad 0.83 m (x0.99)
+    # Left: the value at the limit, so the tightest left turn of the model is the car's (0.71 m; right
+    # 0.83 m). Between 0.30 and 0.34 rad the car still turns left 6-10 % more than this model.
+    # Nothing measured below 0.30 rad.
+    'yaw_gain_left': 1.07,
+    'yaw_gain_right': 1.0,
     # safety, car only
     'pose_timeout': 0.25,          # [s] without a pose: speed 0
     'max_line_dist': 1.5,          # [m] from the raceline: stand (wrong map, or no start pose)

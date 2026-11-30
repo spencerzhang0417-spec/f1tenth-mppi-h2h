@@ -66,6 +66,10 @@ class MPPIConfig:
     # ---------------------------------------------------
 
     WB: float = 0.33  # Wheelbase [m]
+    # added: the yaw rate per side, x the bicycle model's v tan(delta) / WB (delta > 0 = left).
+    # A car whose steering linkage turns one way further than the other for the same command
+    YAW_GAIN_LEFT: float = 1.0
+    YAW_GAIN_RIGHT: float = 1.0
     MIN_STEER: float = -0.4189  # minimum steering angle [rad]
     MAX_STEER: float = 0.4189  # maximum steering angle [rad]
     MIN_ACCEL: float = -3.0  # minimum acceleration [m/ss]
@@ -127,10 +131,12 @@ def dynamics(x, u, cfg):
     # TODO: fill in the kinematic model
     yaw, v = x[2], x[3]
     a, delta = u[0], u[1]
+    # added: per-side yaw gain (both 1.0 = the bicycle model as it was)
+    gain = jnp.where(delta > 0.0, cfg.YAW_GAIN_LEFT, cfg.YAW_GAIN_RIGHT)
     return jnp.stack([
         v * jnp.cos(yaw),
         v * jnp.sin(yaw),
-        v * jnp.tan(delta) / cfg.WB,
+        gain * v * jnp.tan(delta) / cfg.WB,
         a,
     ])
 
@@ -869,7 +875,8 @@ def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev
     scale = opts.get('curv_scale', 1.0)
     o_path, ok = plan_lateral_offsets_curv(
         path, obs, cfg, need, start_offset=start, start_slope=float(np.tan(np.clip(dyaw, -1.2, 1.2))),
-        kmax_left=scale * np.tan(cfg.MAX_STEER) / cfg.WB, kmax_right=scale * np.tan(-cfg.MIN_STEER) / cfg.WB,
+        kmax_left=scale * cfg.YAW_GAIN_LEFT * np.tan(cfg.MAX_STEER) / cfg.WB,
+        kmax_right=scale * cfg.YAW_GAIN_RIGHT * np.tan(-cfg.MIN_STEER) / cfg.WB,
         station=opts.get('station', 0.5), lead=lead, hold_blind=opts['hold_blind'], prev=prev,
         w_prev=opts.get('consistency', 0.0))
     return path, o_path, i0, ok
@@ -1250,8 +1257,17 @@ class MPPI(Node):
         # ends 0.4-0.6 m wide at every corner. As a longer wheelbase in the model: WB / yaw_gain.
         self.declare_parameter('yaw_gain', 1.0)
         yaw_gain = float(np.clip(self.get_parameter('yaw_gain').value, 0.5, 1.5))
+        # added: the same per side, on top of yaw_gain: left (steering > 0) / right turns as measured
+        # at low speed, driven radius against wheelbase / tan(steering command). In the rollouts,
+        # the latency prediction and the detour planner's tightest turn per side
+        self.declare_parameter('yaw_gain_left', 1.0)
+        self.declare_parameter('yaw_gain_right', 1.0)
+        gain_left = float(np.clip(self.get_parameter('yaw_gain_left').value, 0.5, 1.5))
+        gain_right = float(np.clip(self.get_parameter('yaw_gain_right').value, 0.5, 1.5))
         overrides = dict(MAX_SPEED=float(self.get_parameter('max_speed').value),
                          WB=MPPIConfig.WB / yaw_gain,
+                         YAW_GAIN_LEFT=gain_left,
+                         YAW_GAIN_RIGHT=gain_right,
                          MAX_STEER=steer_left,
                          MIN_STEER=-steer_right,
                          T=int(self.get_parameter('num_samples').value),
@@ -1266,6 +1282,11 @@ class MPPI(Node):
             self.config = dataclasses.replace(self.config, **overrides)
         self.get_logger().info(f'steering limits: left {self.config.MAX_STEER:.3f}, '
                                f'right {-self.config.MIN_STEER:.3f} rad')
+        c = self.config
+        self.get_logger().info(
+            f'model: tightest turn left {c.WB / (c.YAW_GAIN_LEFT * np.tan(c.MAX_STEER)):.2f} m, '
+            f'right {c.WB / (c.YAW_GAIN_RIGHT * np.tan(-c.MIN_STEER)):.2f} m '
+            f'(yaw gain {yaw_gain:.2f}, left x{c.YAW_GAIN_LEFT:.2f}, right x{c.YAW_GAIN_RIGHT:.2f})')
 
         # reference speeds above the speed cap would fight the speed penalty: clip them
         # (raise the cap with the max_speed parameter, e.g. max_speed:=8.0 for an 8 m/s csv)
@@ -1662,8 +1683,9 @@ class MPPI(Node):
                 if rate > 0.0:
                     d_act += float(np.clip(d_prev - d_act, -rate * h, rate * h))
                     d_prev = d_act
+                g_side = cfg.YAW_GAIN_LEFT if d_prev > 0.0 else cfg.YAW_GAIN_RIGHT
                 x0 = x0 + h * np.array([x0[3] * np.cos(x0[2]), x0[3] * np.sin(x0[2]),
-                                        x0[3] * np.tan(d_prev) / cfg.WB, a_prev])
+                                        g_side * x0[3] * np.tan(d_prev) / cfg.WB, a_prev])
             x0[3] = float(np.clip(x0[3], cfg.MIN_SPEED, cfg.MAX_SPEED))
         v_plan = float(x0[3])   # the speed when the command of this step takes effect
 

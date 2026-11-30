@@ -351,7 +351,7 @@ other knobs) and writes a picture of the lines next to them. Look at it before d
    whatever it lists stands on the track and is not on the map. Map it or move it.
 2. `dry_run:=true` behind the other car, both driven by hand. The log must show
    `h2h FOLLOW`, `cars 1/1`; `/h2h/opp_track` is the tracked car, `/h2h/markers` the picture.
-3. `h2h:=false`, alone, deadman held: clean laps at the default pace (`v_max` 3, `a_lat` 1.69).
+3. `h2h:=false`, alone, deadman held: clean laps at the default pace (`v_max` 3, `a_lat` 3.7).
 4. `h2h_pass:=false` behind the other car: follows without touching.
 5. `switchback:=false`, then the full launch.
 

@@ -125,7 +125,9 @@ def _car_stack(lc, n, h2h, start_time):
               'opp_box': 'true' if box else 'false', 'log': 'false'})
     a.update({k: str(v) for k, v in json.loads(lc('car_args') or '{}').items()})
     extra = {'h2h_start_hold': 0.0 if start_time else 4.0, 'start_time': start_time, 'h2h_log': lc('h2h_log'),
-             'visualize': lc('visualize') == 'true'}
+             'visualize': lc('visualize') == 'true',
+             # the simulated car turns the same both ways (the real one's left / right gains: H2H_CAR)
+             'yaw_gain_left': 1.0, 'yaw_gain_right': 1.0}
     extra.update(json.loads(lc('car_params') or '{}'))
     extra.update(json.loads(lc('ego_params') or '{}'))
     # (22 poses per second: what the car's computer gets through, see FUSION_NODE)
