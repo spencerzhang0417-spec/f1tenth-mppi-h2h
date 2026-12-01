@@ -801,11 +801,12 @@ class MapObstacles:
         cells = np.unique(np.c_[r[keep], c[keep]], axis=0)
         self.mem[cells[:, 0], cells[:, 1]] += 1.0
 
-    def local_grid(self, ranges, angles, range_min, px, py, yaw, lidar_offset, cfg):
+    def local_grid(self, ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, ahead=0.0):
         """same output as scan_to_grid: (dist, ox, oy) around the car, axis-aligned"""
         n, res = cfg.OBS_CELLS, cfg.OBS_RES
         half = 0.5 * n * res
-        gx, gy = px - half, py - half
+        gx = px + ahead * np.cos(yaw) - half
+        gy = py + ahead * np.sin(yaw) - half
         ctr = (np.arange(n) + 0.5) * res
         r = np.floor((gy + ctr - self.oy) / self.res).astype(np.int32)        # map row of each grid row
         c = np.floor((gx + ctr - self.ox) / self.res).astype(np.int32)        # map column of each grid column
@@ -817,7 +818,7 @@ class MapObstacles:
         blocked |= ~(ok_r[:, None] & ok_c[None, :])                           # off the map
         if len(ranges):
             lx, ly = px + lidar_offset * np.cos(yaw), py + lidar_offset * np.sin(yaw)
-            hit = np.isfinite(ranges) & (ranges > max(range_min, 0.1)) & (ranges < 1.45 * half)
+            hit = np.isfinite(ranges) & (ranges > max(range_min, 0.1)) & (ranges < 1.45 * half + abs(ahead))
             rh, ah = ranges[hit], angles[hit]
             wx, wy = lx + rh * np.cos(yaw + ah), ly + rh * np.sin(yaw + ah)
             mr, mc, mok = self._cells(wx, wy)
@@ -1344,6 +1345,7 @@ class MPPI(Node):
         self.declare_parameter('bend_fail_slow', False)
         # added: centre the obstacle grid this far ahead of the car [m] (see scan_to_grid)
         self.declare_parameter('grid_ahead', 0.0)
+        self.declare_parameter('map_grid_ahead', 0.0)
         # added: brake for a narrow gap on the planned path ahead (narrow_gap_ahead): reference speed
         # <= sqrt(narrow_speed^2 + 2 narrow_decel (d - v latency)) with d the distance to the first point
         # of the bent path with < narrow_clearance [m] clearance. 0 = off
@@ -1809,7 +1811,10 @@ class MPPI(Node):
                 if self.mem_seq != self.scan_seq:
                     self.map_obs.update(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset)
                     self.mem_seq = self.scan_seq
-                obs = self.map_obs.local_grid(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg)
+                obs = self.map_obs.local_grid(
+                    ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
+                    ahead=float(self.get_parameter('map_grid_ahead').value),
+                )
             else:
                 obs = scan_to_grid(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
                                    ahead=float(self.get_parameter('grid_ahead').value))

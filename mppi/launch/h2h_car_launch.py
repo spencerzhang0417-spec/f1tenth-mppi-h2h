@@ -176,7 +176,10 @@ def car_config(a):
         log_dir = os.path.expanduser('~/h2h_logs')
         os.makedirs(log_dir, exist_ok=True)
         p['h2h_log'] = os.path.join(log_dir, time.strftime('h2h_%Y%m%d_%H%M%S.csv'))
-    p.update(json.loads(a['params'] or '{}'))
+    overrides = json.loads(a['params'] or '{}')
+    if 'grid_ahead' in overrides and 'map_grid_ahead' not in overrides:
+        overrides['map_grid_ahead'] = overrides['grid_ahead']
+    p.update(overrides)
     return p
 
 
