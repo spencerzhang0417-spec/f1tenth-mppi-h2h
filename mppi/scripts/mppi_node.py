@@ -534,6 +534,24 @@ def scan_to_grid(ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, blin
     return (dist.astype(np.float32), np.float32(ox), np.float32(oy))
 
 
+def strip_grid(obs, px, py, yaw, width, cfg):
+    """
+    Added (experiment, grid_width): the grid as a strip of `width` m along the car's heading. Cells
+    further to the side of the car are outside the grid: nothing there is an obstacle, and the
+    clearance of the cells inside does not know about it. What a grid that turns with the car and
+    is `width` m wide would give, without building one (race3_data/analysis/grid_fit.py).
+    """
+    dist, ox, oy = obs
+    n = dist.shape[0]
+    ctr = (np.arange(n) + 0.5) * cfg.OBS_RES
+    lat = -(float(ox) + ctr[None, :] - px) * np.sin(yaw) + (float(oy) + ctr[:, None] - py) * np.cos(yaw)
+    inside = np.abs(lat) <= 0.5 * width
+    blocked = (np.asarray(dist) <= 0.0) & inside
+    d = distance_transform_edt(~blocked) * cfg.OBS_RES if blocked.any() else np.full(dist.shape, 10.0)
+    d[~inside] = 10.0
+    return (d.astype(np.float32), ox, oy)
+
+
 def obstacle_speed_factor(ranges, angles, range_min, f_min=0.35,
                           front_half_angle=0.3, front_stop=0.3, front_free=3.0,
                           side_stop=0.2, side_free=0.6):
@@ -652,7 +670,8 @@ def _offset_costs(path, obs, cfg, need, offs, scan_view=None, lead=0, hold_blind
 
 def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slope=0.0,
                               kmax_left=1.0, kmax_right=1.0, max_offset=1.0, station=0.5, step=0.1,
-                              max_slope=0.5, w_smooth=2.0, lead=0, hold_blind=False, prev=None, w_prev=0.0):
+                              max_slope=0.5, w_smooth=2.0, lead=0, hold_blind=False, prev=None, w_prev=0.0,
+                              ay=0.0, v=0.0, info=None):
     """
     Added: plan_lateral_offsets with the car's turning limit. bags wobble_1103_1647 (99 s / 163 s): an
     obstacle on the apex of a hairpin the waypoints already drive at ~R 1.07 m (the car's limit ~1.05 m).
@@ -666,6 +685,13 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
              + 1e3 for every blocked point or too sharp curve (soft, so the DP always ends)
     prev: the last plan on the current path points (nan where none): w_prev > 0 keeps the side chosen
     in the last control steps instead of flipping between two detours from one scan to the next.
+    ay, v (added): the tyres' limit. A curve may not be sharper than ay / v^2 either (v = the car's speed
+    now): at 6 m/s and 3.7 m/s^2 that is R 9.7 m, where the steering limit alone allows 0.76 m. Without it
+    the plan around a car parked on a straight is a swerve the car cannot drive, the plan counts as free
+    and nothing brakes (simulator with the car's grip, 5.5-5.8 m/s: rear-end hits in 3 of 4 runs).
+    info (added): a dict that gets 'd' [m along the path] and 'v_lim' [m/s] per station: sqrt(ay / the
+    plan's curvature there) where the plan is sharper than the waypoints are, inf elsewhere. The speed
+    the plan can be driven at; the node brakes for it.
     :return: offsets (M,), True if no point is blocked and every curve is drivable
     """
     M = len(path)
@@ -676,6 +702,18 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     if prev is not None and w_prev > 0.0:
         has = np.isfinite(prev)
         node[has] += w_prev * np.abs(offs_f[None, :] - prev[has, None])
+    if ay > 0.0 and not np.any(node[:, int(np.argmin(np.abs(offs_f)))] >= 1e3):
+        # Nothing stands on the path itself: no detour, so nothing for the tyres' limit to judge. (Applied
+        # to every plan, it could not bring a car that is 0.2 m off the line in an S-bend back onto it
+        # "within the limit", planned on outwards instead, and the car followed: up to 0.73 m off the
+        # raceline on an empty track, 1 s a lap.)
+        ay = 0.0
+    if ay > 0.0:
+        k_grip = ay / max(v, 1.0) ** 2
+        kmax_left, kmax_right = min(kmax_left, k_grip), min(kmax_right, k_grip)
+        # one offset step between three stations in a row is a curvature of step / station^2: the
+        # stations must be far enough apart for the gentlest curve to be one the limit allows
+        station = max(station, float(np.sqrt(step / k_grip)))
     L = max(1, int(round(station / ds)))
     sta = np.arange(0, M, L)
     if len(sta) < 3:
@@ -742,6 +780,15 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
         ks.append(int(bp[ks[-1], ks[-2]]))
     ks = ks[::-1]                                                              # one per station
     out = np.interp(np.arange(M), sta[:len(ks)], offs[ks])
+    if info is not None and ay > 0.0:
+        n = len(ks)
+        px, py = SX[np.arange(n), ks], SY[np.arange(n), ks]
+        kap = np.zeros(n)
+        kap[1:-1] = kappa(px[:-2], py[:-2], px[1:-1], py[1:-1], px[2:], py[2:])
+        kap[0] = kappa(bx0, by0, px[0], py[0], px[1], py[1])
+        sharper = np.abs(kap) > 1.05 * np.abs(k_base[:n]) + 0.02
+        info['d'] = sta[:n] * ds
+        info['v_lim'] = np.where(sharper, np.sqrt(ay / np.maximum(np.abs(kap), 1e-6)), np.inf)
     return out, best < 1e3
 
 
@@ -879,7 +926,7 @@ def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev
         kmax_left=scale * cfg.YAW_GAIN_LEFT * np.tan(cfg.MAX_STEER) / cfg.WB,
         kmax_right=scale * cfg.YAW_GAIN_RIGHT * np.tan(-cfg.MIN_STEER) / cfg.WB,
         station=opts.get('station', 0.5), lead=lead, hold_blind=opts['hold_blind'], prev=prev,
-        w_prev=opts.get('consistency', 0.0))
+        w_prev=opts.get('consistency', 0.0), ay=opts.get('ay', 0.0), v=v, info=opts.get('info'))
     return path, o_path, i0, ok
 
 
@@ -1231,7 +1278,13 @@ class MPPI(Node):
         self.pose_lost = False
         self.last_done = None     # time.perf_counter() when the last command was sent
         if int(self.get_parameter('deadman_button').value) >= 0:
-            self.joy_sub = self.create_subscription(Joy, self.get_parameter('joy_topic').value, self.joy_callback, 10)
+            # (queue of ONE, like the pose: with a queue of 10 and a control step that is longer than the
+            # 50 ms between two /joy messages, the node reads one message per step and the queue stays
+            # full: the button it looks at is 10 messages old. Bags race3_0001-0005, 60-110 ms per
+            # step: speed 0 was commanded 0.5-0.7 s after the deadman was released, at up to 6 m/s;
+            # the 0.3 s timeout never fires either, since old messages keep arriving.)
+            self.joy_sub = self.create_subscription(Joy, self.get_parameter('joy_topic').value, self.joy_callback,
+                                                    QoSProfile(depth=1))
             self.get_logger().info(f'deadman: hold joy button {self.get_parameter("deadman_button").value} '
                                    f'({self.get_parameter("joy_topic").value}) to drive')
         if float(self.get_parameter('pose_timeout').value) > 0.0:
@@ -1355,6 +1408,30 @@ class MPPI(Node):
         # added: centre the obstacle grid this far ahead of the car [m] (see scan_to_grid)
         self.declare_parameter('grid_ahead', 0.0)
         self.declare_parameter('map_grid_ahead', 0.0)
+        # added (experiment): [m] the grid cut to a strip this wide along the car (strip_grid), 0 = off
+        # added: look further ahead only where the car is fast (the straights). The detour planner's path is
+        # v * bend_look_time [s] long, between bend_lookahead and bend_lookahead_fast [m] (0 = off: always
+        # bend_lookahead), and the grid is moved ahead with it so that it ends where the path ends; the
+        # number of cells stays. 1.35 s: at 6 m/s the car needs ~8 m to slow down for something standing
+        # (0.3 s of delays + braking at 2.5 m/s^2 to 2 m/s), at 4 m/s 3.6 m.
+        # Simulator, v_max 6, a car parked on the main straight of final_track: with 6 m the detour is
+        # planned 5.6 m before it and half the passes are closer than 0.4 m (race3_data/sim/plan_report.py)
+        # added: the tyres in the detour plan. bend_ay [m/s^2] (0 = off): no curve of the plan sharper than
+        # bend_ay / v^2, and where the plan is sharper than the waypoints the reference speed is held to what
+        # that curve allows, braking for it with bend_decel [m/s^2] (plan_lateral_offsets_curv: ay, info)
+        self.declare_parameter('bend_ay', 0.0)
+        self.declare_parameter('bend_decel', 2.5)
+        self.bend_vlim = None    # (distances [m], speeds [m/s]) of the last detour plan
+        self.declare_parameter('bend_lookahead_fast', 0.0)
+        self.declare_parameter('bend_look_time', 1.35)
+        self.declare_parameter('grid_width', 0.0)
+        # added (experiment): csv path, one line per control step with the detour plan and what the grid
+        # and the plan cost in time ('' = off). race3_data/sim/plan_report.py reads it
+        self.declare_parameter('bend_log', '')
+        self.bend_log = None
+        if self.get_parameter('bend_log').value:
+            self.bend_log = open(self.get_parameter('bend_log').value, 'w', buffering=1)
+            self.bend_log.write('t,x,y,yaw,v,grid_ms,bend_ms,ok,narrow_d,d_start,o_max,' + ','.join(f'o{k}' for k in range(1, 9)) + ',v_bend\n')
         # added: brake for a narrow gap on the planned path ahead (narrow_gap_ahead): reference speed
         # <= sqrt(narrow_speed^2 + 2 narrow_decel (d - v latency)) with d the distance to the first point
         # of the bent path with < narrow_clearance [m] clearance. 0 = off
@@ -1422,6 +1499,10 @@ class MPPI(Node):
         self.declare_parameter('h2h_map_topic', '/map')  # static map: tells walls from cars
         self.declare_parameter('h2h_wall_margin', 0.25)  # [m] returns this close to a map wall are wall
         self.declare_parameter('h2h_range', 6.0)         # [m] cars are tracked up to this range
+        # [m] an object is a moving car only after it has come this far forward along the track since it
+        # was first seen (0 = by its speed alone). Bags race3_0002-0005: things that stand next to the
+        # track and are not on the map counted as moving cars in 11-25 % of the scans while driving
+        self.declare_parameter('h2h_moving_travel', 0.0)
         self.declare_parameter('h2h_opp_radius', float(MPPIConfig.OPP_RADIUS))
         self.declare_parameter('h2h_opp_margin', float(MPPIConfig.OPP_MARGIN))
         # the ego's body center ahead of its pose point [m]: sim pose = rear axle, car pose = laser
@@ -1514,7 +1595,8 @@ class MPPI(Node):
             box = bool(gp('h2h_box'))
             self.h2h_tracker = h2h_lib.OpponentTracker(self.h2h_frame, wall_margin=float(gp('h2h_wall_margin')),
                                                        max_range=float(gp('h2h_range')),
-                                                       depth=0.05 if box else 0.2, center_ahead=0.23 if box else 0.0)
+                                                       depth=0.05 if box else 0.2, center_ahead=0.23 if box else 0.0,
+                                                       moving_travel=float(gp('h2h_moving_travel')))
             self.h2h_merge = False   # coming back to the raceline after a pass / switchback
             self.h2h_limits = dict(a_lat=opts['a_lat'], a_lon=opts['a_lon'], v_min=opts['v_min'], v_max=opts['v_max'])
             self.h2h_speed_scale = float(self.get_parameter('speed_scale').value)
@@ -1769,6 +1851,12 @@ class MPPI(Node):
             gap_h2h = self.h2h_tac.gap if self.h2h else np.nan
             if not (np.isfinite(gap_h2h) and gap_h2h > 0.0 and self.narrow_d > gap_h2h - 0.5):
                 f_slow = min(f_slow, v_narrow / max(float(self.waypoints[i_car, 3]), 0.1))
+        if scan is not None and self.bend_vlim is not None:
+            # added (bend_ay): the curves of the last detour plan, each with the speed the tyres allow
+            # there: be that slow when the car gets there
+            d_b = self.bend_vlim[0] - max(v, 0.0) * (max(float(self.get_parameter('latency_comp').value), 0.0) + cfg.DT)
+            v_cap = min(v_cap, float(np.min(np.sqrt(
+                self.bend_vlim[1] ** 2 + 2.0 * float(self.get_parameter('bend_decel').value) * np.maximum(d_b, 0.0)))))
         wps = self.waypoints if wps_h2h is None else wps_h2h  # PASS: the line next to the opponent
         t_a = time.perf_counter()
         # v_cap (following a car) is a speed, not a factor: a factor taken at the car's own waypoint
@@ -1822,11 +1910,13 @@ class MPPI(Node):
                     self.mem_seq = self.scan_seq
                 obs = self.map_obs.local_grid(
                     ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
-                    ahead=float(self.get_parameter('map_grid_ahead').value),
+                    ahead=self.grid_ahead_at(v, 'map_grid_ahead'),
                 )
             else:
                 obs = scan_to_grid(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
-                                   ahead=float(self.get_parameter('grid_ahead').value))
+                                   ahead=self.grid_ahead_at(v, 'grid_ahead'))
+            if float(self.get_parameter('grid_width').value) > 0.0:
+                obs = strip_grid(obs, p.x, p.y, yaw, float(self.get_parameter('grid_width').value), cfg)
             tb = time.perf_counter()
             if self.get_parameter('shift_ref').value:
                 wps_saved, self.waypoints = self.waypoints, wps  # detours are planned around the line in use
@@ -1838,6 +1928,15 @@ class MPPI(Node):
             te = time.perf_counter()
             self.t_grid = 0.9 * self.t_grid + 0.1 * (tb - tg)   # timing for the log line
             self.t_bend = 0.9 * self.t_bend + 0.1 * (te - tb)
+            if self.bend_log is not None and self.prev_bend is not None and self.get_parameter('shift_ref').value:
+                o = np.asarray(self.prev_bend[1], dtype=float)     # offsets every 0.1 m of path, from the car
+                far = np.nonzero(np.abs(o) > 0.1)[0]
+                at = [f'{o[10 * k]:.2f}' if 10 * k < len(o) else 'nan' for k in range(1, 9)]
+                self.bend_log.write(
+                    f'{time.time():.3f},{p.x:.3f},{p.y:.3f},{yaw:.3f},{v:.2f},{1e3 * (tb - tg):.2f},{1e3 * (te - tb):.2f},'
+                    f'{int(self.bend_ok)},{-1.0 if self.narrow_d is None else self.narrow_d:.2f},'
+                    f'{0.1 * far[0] if len(far) else -1.0:.1f},{o[int(np.argmax(np.abs(o)))]:.2f},' + ','.join(at)
+                    + (f',{float(np.min(self.bend_vlim[1])):.2f}' if self.bend_vlim is not None else ',inf') + '\n')
 
         # a new random key at every step, so MPPI draws new samples
         subkey = self.next_key()
@@ -1990,6 +2089,22 @@ class MPPI(Node):
             self.publish_markers(odom_msg.header.frame_id or 'map', x0, ref, X, w)
 
     # ------------------------------------------------------------------ added
+    def lookahead_at(self, v):
+        """added: [m] of path the detour is planned over at speed v (bend_lookahead_fast)"""
+        base = float(self.get_parameter('bend_lookahead').value)
+        fast = float(self.get_parameter('bend_lookahead_fast').value)
+        if fast <= base:
+            return base
+        return float(np.clip(max(v, 0.0) * float(self.get_parameter('bend_look_time').value), base, fast))
+
+    def grid_ahead_at(self, v, name):
+        """added: [m] the grid is centred ahead of the car: the parameter `name`, and further where the
+        path is longer than the grid reaches (bend_lookahead_fast)"""
+        ahead = float(self.get_parameter(name).value)
+        if float(self.get_parameter('bend_lookahead_fast').value) > 0.0:
+            ahead = max(ahead, self.lookahead_at(v) - 0.5 * self.config.OBS_CELLS * self.config.OBS_RES)
+        return ahead
+
     def bend_ref(self, ref, px, py, yaw, obs, scan, cfg, v=0.0):
         """
         added: plan sideways offsets along the next bend_lookahead meters of the waypoints,
@@ -1997,15 +2112,17 @@ class MPPI(Node):
         offset at its distance along the path
         """
         gp = lambda k: self.get_parameter(k).value
-        opts = dict(lookahead=float(gp('bend_lookahead')), extra=float(gp('bend_extra')),
+        opts = dict(lookahead=self.lookahead_at(v), extra=float(gp('bend_extra')),
                     lead_time=float(gp('bend_lead_time')), lead_dist=float(gp('bend_lead_dist')),
                     hold_blind=bool(gp('bend_hold_blind')), curvature=bool(gp('bend_curvature')),
                     curv_scale=float(gp('bend_curv_scale')), station=float(gp('bend_station')),
-                    consistency=float(gp('bend_consistency')), map_prior=self.map_obs is not None)
+                    consistency=float(gp('bend_consistency')), map_prior=self.map_obs is not None,
+                    ay=float(gp('bend_ay')), info={})
         path, o_path, i0, self.bend_ok = detour_offsets(self.waypoints, px, py, yaw, v, obs,
                                                         (scan[0], scan[1]), self.lidar_offset, cfg, opts,
                                                         self.prev_bend)
         self.prev_bend = (i0, o_path)
+        self.bend_vlim = (opts['info']['d'], opts['info']['v_lim']) if 'v_lim' in opts['info'] else None
         clearance = float(gp('narrow_clearance'))
         frame = self.h2h_frame
         map_clear = frame.clearance if (frame is not None and frame.wall_dist is not None

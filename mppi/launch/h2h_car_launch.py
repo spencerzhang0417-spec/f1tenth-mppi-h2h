@@ -82,9 +82,23 @@ H2H_CAR = {
     'recovery': False,             # no backing up on its own next to another car
     'yaw_gain': 1.0,               # bag wobble_1102_1939: the car turns 1.02 x the model's yaw rate at ~2 m/s
     'use_map_prior': True,         # obstacle grid: the map + what the scan sees that is not on it
+    # the 8 m grid centred 2 m ahead of the car (2 m behind .. 6 m ahead), as car_launch.py's grid_ahead
+    # does for the grid without the map. The map's grid reads map_grid_ahead, which was 0 unless
+    # params gave grid_ahead: race3_0001 / 0002 (v_max 6, 6 m per horizon) saw 4 m ahead
+    'map_grid_ahead': 2.0,
+    # above 4.4 m/s (on final_track: the main straight at v_max > 4.4) the detour is planned over v x 1.35 s
+    # of path, up to 8 m, and the grid moves ahead with it; below, the 6 m of car_launch.py. Simulator,
+    # v_max 6, a car parked on the raceline on the straight, 8 passes each: with 6 m the detour enters the
+    # plan 5.6 m before the car and 4 passes were closer than 0.4 m (2 contacts, 4 wall hits); with this
+    # 7.6 m, none closer than 0.61 m, no contact. NOT driven on the car yet; on the Jetson the plan should
+    # take ~5 ms longer while it is in force (x1.28 on the laptop). 0 = off
+    'bend_lookahead_fast': 8.0,
     'slow_ignore_walls': True,     # slow down for obstacles, not for the walls of the map
     'speed_cmd_predicted': True,   # speed command from the speed the car has when it arrives
     'h2h_start_hold': 0.0,
+    # a moving car is one that has come 0.8 m along the track (bags race3_0002-0005: things next to
+    # the track that are not on the map were 'moving cars' in 11-25 % of the scans, 1.4-7 % with this)
+    'h2h_moving_travel': 0.8,
     # steering limit: what the servo has. vesc.yaml (gain -1.05, offset 0.54, servo 0.10..0.94, 0.02
     # inside the travel measured on a stand, 2026-11-30) allows +0.419 rad (left) .. -0.381 (right);
     # the driver clips anything beyond that (it logs each one). NOT driven yet beyond +-0.34: at
@@ -159,6 +173,13 @@ def car_config(a):
         'waypoint_file': a['raceline'] or a['track'] + '_raceline.csv',
         'waypoint_direction': 'keep',
         'v_max': v_max, 'a_lat': a_lat, 'a_lon': float(a['a_lon']),
+        # a detour around something on the path may ask the tyres for what the raceline asks, no more: no
+        # curve of it sharper than a_lat / v^2, and the reference speed held to what its curves allow
+        # (mppi_node.py bend_ay). Without it the plan around a car parked on the straight is a swerve of
+        # R 0.76 m at any speed and nothing brakes: simulator with the car's understeer and a 4.7 m/s^2
+        # grip limit, 5.5-5.8 m/s: rear-end hits in 3 of 4 runs; with 2.5: 12 passes, none touched.
+        # NOT driven on the car yet. 0 = off
+        'bend_ay': a_lat,
         'v_min': min(float(p['v_min']), 0.6 * v_max),
         'max_speed': v_max + 0.5,      # MPPI's cap: above the reference, or the reference is clipped to it
         'deadman_button': int(a['deadman_button']),

@@ -124,6 +124,8 @@ class Track:
         self.c = (x, y)        # the car's center (the measured point may be its rear box)
         self.moving = False
         self.vf = self.af = 0.0   # vs smoothed over ~0.3 s [m/s], and how fast that changes [m/s^2]
+        self.travel = 0.0         # [m] forward along the track since it was confirmed (net)
+        self.placed = False       # confirmed, and s is that of the scan before
 
     def predict(self, t, accel_std):
         dt = max(t - self.t, 0.0)
@@ -152,7 +154,7 @@ class Track:
 class OpponentTracker:
     def __init__(self, frame, wall_margin=0.25, max_range=6.0, cluster_gap=0.3, min_points=3,
                  max_extent=0.9, depth=0.2, gate=0.8, accel_std=4.0, meas_std=0.08,
-                 confirm_hits=5, coast_time=0.6, moving_speed=0.4, center_ahead=0.0):
+                 confirm_hits=5, coast_time=0.6, moving_speed=0.4, center_ahead=0.0, moving_travel=0.0):
         self.frame = frame
         self.wall_margin, self.max_range = wall_margin, max_range
         self.cluster_gap, self.min_points, self.max_extent = cluster_gap, min_points, max_extent
@@ -163,6 +165,14 @@ class OpponentTracker:
         # car's center is center_ahead m in front of it, along the car's heading (0 = the cluster
         # is the car body itself)
         self.center_ahead = center_ahead
+        # A moving car has to have MOVED: `moving_travel` m forward along the track since it was
+        # confirmed, not only a speed estimate above moving_speed at this instant. The speed of a thing
+        # that stands is noise around 0 (a piece of a wall that is not on the map 'slides' along it
+        # as the ego drives by), and in the bags from the car such things were moving cars in a
+        # third of their scans: followed, braked for, passed. What they do not do is get anywhere.
+        # (race3_0002-0005 replayed, scans with a false moving car ahead while driving: 11-25 % by speed
+        # alone, 1.4-7 % with 0.8 m; a real car is recognised 0.3-0.5 s later.)
+        self.moving_travel = moving_travel
         self.tracks = []
         self.t_scan = None
 
@@ -226,7 +236,13 @@ class OpponentTracker:
             # few returns and the velocity's direction is too noisy to lever 0.23 m off it)
             yaw_c = self.frame.wps[int(s_box / self.frame.ds) % self.frame.n, 2]
             tr.c = (tr.x[0] + self.center_ahead * np.cos(yaw_c), tr.x[1] + self.center_ahead * np.sin(yaw_c))
+            s_old = tr.s
             tr.s, tr.d = self.frame.frenet(tr.c[0], tr.c[1])
+            # (counted from when the track is confirmed: in its first scans the filter is still
+            # settling and its position jumps by more than a standing thing ever moves)
+            if tr.placed:
+                tr.travel += float(self.frame.wrap(tr.s - s_old))
+            tr.placed = tr.hits >= self.confirm_hits
             yaw_s = self.frame.wps[int(tr.s / self.frame.ds) % self.frame.n, 2]
             tr.vs = float(tr.x[2] * np.cos(yaw_s) + tr.x[3] * np.sin(yaw_s))
             tr.vd = float(-tr.x[2] * np.sin(yaw_s) + tr.x[3] * np.cos(yaw_s))
@@ -236,7 +252,8 @@ class OpponentTracker:
             if dt > 0.0:
                 tr.af += dt / (0.3 + dt) * ((tr.vf - v_old) / dt - tr.af)
             # hysteresis, so a car at about the threshold does not flip between car and obstacle
-            tr.moving = tr.vs > (0.6 if tr.moving else 1.0) * self.moving_speed
+            tr.moving = tr.vs > (0.6 if tr.moving else 1.0) * self.moving_speed \
+                and (tr.moving or tr.travel >= self.moving_travel)
         return self.confirmed()
 
     def confirmed(self):
@@ -814,8 +831,14 @@ class Tactician:
             # alone, the switchback never started behind a 0.7x car: the ego, held up by it,
             # was "too slow" for the corner)
             v_can = min(v_line, max(tr.vs, self.vo_f) + 0.5)
+            # ... or simply as fast as the car it is behind. (sb_speed x (that car's speed + 0.5) is
+            # MORE than that car's speed for any car slower than 2 m/s: the ego that follows a slow
+            # defender, held to its speed, never had the 'entry speed'. final_track corner3 behind a
+            # 0.6x car, 1.1-1.4 m/s in the decision stretch: no switchback in 2 of 2, FOLLOW to the
+            # end; the car in race3_0005 drove 1.4-2.9 m/s.)
+            keeps_up = v_e >= max(tr.vs, self.vo_f) - 0.2
             if 0.3 < gap < self.sb_max_gap and inside_now >= self.sb_inside \
-                    and v_e >= self.sb_speed * v_can and v_e >= tr.vs - 0.8:
+                    and (v_e >= self.sb_speed * v_can or keeps_up) and v_e >= tr.vs - 0.8:
                 self.corner = c
                 self.sb_ahead = False
                 self.sb_slow = self.sb_pace = 1.0
