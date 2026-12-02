@@ -70,6 +70,12 @@ class MPPIConfig:
     # A car whose steering linkage turns one way further than the other for the same command
     YAW_GAIN_LEFT: float = 1.0
     YAW_GAIN_RIGHT: float = 1.0
+    # added: understeer that grows with speed. Yaw rate = gain * v tan(delta) / (WB + UNDERSTEER_K v^2),
+    # UNDERSTEER_K in rad per m/s^2 of lateral acceleration. 0 = the model as it was
+    UNDERSTEER_K: float = 0.0
+    # added: the tyres. The lateral acceleration v * yaw rate of the model above goes into saturation at
+    # UNDERSTEER_AY [m/s^2]: a_y = UNDERSTEER_AY tanh(a_y of the line above / UNDERSTEER_AY). 0 = off
+    UNDERSTEER_AY: float = 0.0
     MIN_STEER: float = -0.4189  # minimum steering angle [rad]
     MAX_STEER: float = 0.4189  # maximum steering angle [rad]
     MIN_ACCEL: float = -3.0  # minimum acceleration [m/ss]
@@ -119,6 +125,19 @@ class MPPIConfig:
     EGO_CENTER: float = 0.165  # [m] the ego's body center ahead of its pose point
 
 
+def yaw_rate(v, delta, cfg, xp=jnp):
+    """Added: the yaw rate [rad/s] of the model at speed v with the steering angle delta. The bicycle model
+    v tan(delta) / WB x the gain of the side; with UNDERSTEER_K the wheelbase grows with v^2; with
+    UNDERSTEER_AY the lateral acceleration saturates. xp: jnp (rollouts) or np (latency prediction, detour)"""
+    gain = xp.where(delta > 0.0, cfg.YAW_GAIN_LEFT, cfg.YAW_GAIN_RIGHT)
+    w = gain * v * xp.tan(delta) / (cfg.WB + cfg.UNDERSTEER_K * v * v)
+    if cfg.UNDERSTEER_AY > 0.0:
+        x = v * w / cfg.UNDERSTEER_AY
+        small = xp.abs(x) < 1e-3
+        w = w * xp.where(small, 1.0, xp.tanh(x) / xp.where(small, 1.0, x))
+    return w
+
+
 def dynamics(x, u, cfg):
     """
     Kinematic bicycle model f(x, u) of a single state (README Section II.a)
@@ -131,12 +150,11 @@ def dynamics(x, u, cfg):
     # TODO: fill in the kinematic model
     yaw, v = x[2], x[3]
     a, delta = u[0], u[1]
-    # added: per-side yaw gain (both 1.0 = the bicycle model as it was)
-    gain = jnp.where(delta > 0.0, cfg.YAW_GAIN_LEFT, cfg.YAW_GAIN_RIGHT)
+    # added: per-side yaw gain, understeer (yaw_rate(); all off = the bicycle model as it was)
     return jnp.stack([
         v * jnp.cos(yaw),
         v * jnp.sin(yaw),
-        gain * v * jnp.tan(delta) / cfg.WB,
+        yaw_rate(v, delta, cfg),
         a,
     ])
 
@@ -575,6 +593,34 @@ def obstacle_speed_factor(ranges, angles, range_min, f_min=0.35,
     return min(f_front, f_side)
 
 
+def path_speed_factor(ranges, angles, lx, ly, yaw, path_xy, width, f_min=0.35, d_stop=0.3, d_free=3.0):
+    """
+    Added (slow_on_path): the front part of obstacle_speed_factor along the planned path instead of in a
+    cone ahead of the car. The closest return that lies within `width` m of the path (path_xy: (M, 2),
+    the bent path of the last detour plan, from the car on) counts, by its distance along the path from
+    the laser (lx, ly): linear from f_min at d_stop to 1 at d_free. Returns beside the path do not slow
+    the car: the plan passes them.
+    """
+    ok = np.isfinite(ranges) & (ranges > 0.1) & (ranges < d_free + 1.0)
+    if not ok.any() or len(path_xy) < 2:
+        return 1.0
+    a = yaw + angles[ok]
+    qx, qy = lx + ranges[ok] * np.cos(a), ly + ranges[ok] * np.sin(a)
+    # from the laser to the path (the plan starts where the car will be after the delay, up to ~1 m
+    # ahead), then along it: points every ~0.1 m
+    j0 = int(np.argmin(np.hypot(path_xy[:, 0] - lx, path_xy[:, 1] - ly)))
+    n0 = int(np.hypot(path_xy[j0, 0] - lx, path_xy[j0, 1] - ly) / 0.1) + 1
+    pts = np.vstack([np.c_[np.linspace(lx, path_xy[j0, 0], n0, endpoint=False),
+                           np.linspace(ly, path_xy[j0, 1], n0, endpoint=False)], path_xy[j0:, :2]])
+    d = np.hypot(qx[:, None] - pts[None, :, 0], qy[:, None] - pts[None, :, 1])           # (returns, path points)
+    j = np.argmin(d, axis=1)
+    ahead = np.r_[0.0, np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))][j]   # along it, from the laser
+    hit = (d[np.arange(len(j)), j] < width) & (j > 0)
+    if not hit.any():
+        return 1.0
+    return float(np.clip(f_min + (1.0 - f_min) * (float(np.min(ahead[hit])) - d_stop) / (d_free - d_stop), f_min, 1.0))
+
+
 def plan_lateral_offsets(path, obs, cfg, need, scan_view=None, start_offset=0.0,
                          max_offset=1.0, step=0.05, w_smooth=2.0, lead=0, hold_blind=False):
     """
@@ -671,7 +717,7 @@ def _offset_costs(path, obs, cfg, need, offs, scan_view=None, lead=0, hold_blind
 def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slope=0.0,
                               kmax_left=1.0, kmax_right=1.0, max_offset=1.0, station=0.5, step=0.1,
                               max_slope=0.5, w_smooth=2.0, lead=0, hold_blind=False, prev=None, w_prev=0.0,
-                              ay=0.0, v=0.0, info=None):
+                              ay=0.0, v=0.0, info=None, v_gentle=0.0):
     """
     Added: plan_lateral_offsets with the car's turning limit. bags wobble_1103_1647 (99 s / 163 s): an
     obstacle on the apex of a hairpin the waypoints already drive at ~R 1.07 m (the car's limit ~1.05 m).
@@ -692,6 +738,17 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     info (added): a dict that gets 'd' [m along the path] and 'v_lim' [m/s] per station: sqrt(ay / the
     plan's curvature there) where the plan is sharper than the waypoints are, inf elsewhere. The speed
     the plan can be driven at; the node brakes for it.
+    v_gentle (added, 0 = off): the speed the car should have here (the waypoints'). The limit ay / v^2
+    is taken at the speed the car has NOW: the slower the car, the sharper the curves the plan may use,
+    it uses them (|offset| is cheapest back on the line at once), and the speed the plan can be driven
+    at comes out as the speed the car has: the car that braked for an obstacle stays that slow until
+    nothing is on the path any more (bags run_1202_130956 / 131913: the reference at 1.8 m/s for
+    0.6-1.5 m after the obstacle; this function alone, car 0.6 m off the line with something else on
+    the line 4.5 m ahead: speed 2.5 / 3.0 / 4.0 m/s for a car at 2 / 3 / 4 m/s). With v_gentle a curve
+    sharper than ay / v_gentle^2 costs GENTLE_COST (x 1 + the relative excess): used where nothing
+    gentler passes, as before, but not to come back onto the line early. Same case: 5 m/s, back on the
+    line over 3-4 m instead of 1.5-2 m. A weight on |offset| does not do this: x 0.2 gives the same
+    plans, x 0.02 plans that never come back.
     :return: offsets (M,), True if no point is blocked and every curve is drivable
     """
     M = len(path)
@@ -714,6 +771,10 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
         # one offset step between three stations in a row is a curvature of step / station^2: the
         # stations must be far enough apart for the gentlest curve to be one the limit allows
         station = max(station, float(np.sqrt(step / k_grip)))
+    k_gentle = 0.0
+    if ay > 0.0 and v_gentle > max(v, 1.0):
+        k_gentle = ay / v_gentle ** 2
+        station = max(station, float(np.sqrt(step / k_gentle)))   # the gentle curve must be on the grid too
     L = max(1, int(round(station / ds)))
     sta = np.arange(0, M, L)
     if len(sta) < 3:
@@ -750,12 +811,19 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     k_base[0] = k_base[1]
     lim_l = np.maximum(kmax_left, 1.05 * k_base)
     lim_r = np.maximum(kmax_right, -1.05 * k_base)
+    GENTLE_COST = 20.0    # (v_gentle) per station; |offset| held 0.3 m for 2 m longer costs 6
+    gen_l = np.maximum(min(kmax_left, k_gentle), 1.05 * k_base)
+    gen_r = np.maximum(min(kmax_right, k_gentle), -1.05 * k_base)
 
     def curv_cost(j, ax, ay, bx, by, cx, cy):
-        """1e3 (+ the relative excess) where the curve at station j is sharper than the car can turn"""
+        """1e3 (+ the relative excess) where the curve at station j is sharper than the car can turn;
+        v_gentle: GENTLE_COST (+ the excess) where it is sharper than the car turns at that speed"""
         kap = kappa(ax, ay, bx, by, cx, cy)
         over = np.maximum(kap - lim_l[j], 0.0) / lim_l[j] + np.maximum(-kap - lim_r[j], 0.0) / lim_r[j]
-        return np.where(over > 0.0, 1e3 * (1.0 + over), 0.0)
+        if k_gentle <= 0.0:
+            return np.where(over > 0.0, 1e3 * (1.0 + over), 0.0)
+        soft = np.maximum(kap - gen_l[j], 0.0) / gen_l[j] + np.maximum(-kap - gen_r[j], 0.0) / gen_r[j]
+        return np.where(over > 0.0, 1e3 * (1.0 + over), np.where(soft > 0.0, GENTLE_COST * (1.0 + soft), 0.0))
 
     # station 0 is the car; the point one station behind it continues the car's heading
     k0 = int(np.argmin(np.abs(offs - start_offset)))
@@ -780,15 +848,21 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
         ks.append(int(bp[ks[-1], ks[-2]]))
     ks = ks[::-1]                                                              # one per station
     out = np.interp(np.arange(M), sta[:len(ks)], offs[ks])
+    n = len(ks)
+    px, py = SX[np.arange(n), ks], SY[np.arange(n), ks]
+    kap = np.zeros(n)
+    kap[1:-1] = kappa(px[:-2], py[:-2], px[1:-1], py[1:-1], px[2:], py[2:])
+    kap[0] = kappa(bx0, by0, px[0], py[0], px[1], py[1])
     if info is not None and ay > 0.0:
-        n = len(ks)
-        px, py = SX[np.arange(n), ks], SY[np.arange(n), ks]
-        kap = np.zeros(n)
-        kap[1:-1] = kappa(px[:-2], py[:-2], px[1:-1], py[1:-1], px[2:], py[2:])
-        kap[0] = kappa(bx0, by0, px[0], py[0], px[1], py[1])
         sharper = np.abs(kap) > 1.05 * np.abs(k_base[:n]) + 0.02
         info['d'] = sta[:n] * ds
         info['v_lim'] = np.where(sharper, np.sqrt(ay / np.maximum(np.abs(kap), 1e-6)), np.inf)
+    if k_gentle > 0.0:
+        # "free and drivable" as without v_gentle: the plan's cost without what the gentle limit added
+        jj = np.arange(n - 1)
+        hard = (np.maximum(kap[jj] - lim_l[jj], 0.0) + np.maximum(-kap[jj] - lim_r[jj], 0.0)) > 0.0
+        soft = np.maximum(kap[jj] - gen_l[jj], 0.0) / gen_l[jj] + np.maximum(-kap[jj] - gen_r[jj], 0.0) / gen_r[jj]
+        best -= float(np.sum(np.where(~hard & (soft > 0.0), GENTLE_COST * (1.0 + soft), 0.0)))
     return out, best < 1e3
 
 
@@ -921,12 +995,16 @@ def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev
             prev[:k] = o_prev[shift:shift + k]
     dyaw = np.arctan2(np.sin(yaw - path[0, 2]), np.cos(yaw - path[0, 2]))
     scale = opts.get('curv_scale', 1.0)
+    # added (understeer): the tightest turn at the car's speed, as in dynamics()
+    v_k = max(float(v), 0.5)
     o_path, ok = plan_lateral_offsets_curv(
         path, obs, cfg, need, start_offset=start, start_slope=float(np.tan(np.clip(dyaw, -1.2, 1.2))),
-        kmax_left=scale * cfg.YAW_GAIN_LEFT * np.tan(cfg.MAX_STEER) / cfg.WB,
-        kmax_right=scale * cfg.YAW_GAIN_RIGHT * np.tan(-cfg.MIN_STEER) / cfg.WB,
+        kmax_left=scale * float(yaw_rate(v_k, cfg.MAX_STEER, cfg, np)) / v_k,
+        kmax_right=scale * -float(yaw_rate(v_k, cfg.MIN_STEER, cfg, np)) / v_k,
         station=opts.get('station', 0.5), lead=lead, hold_blind=opts['hold_blind'], prev=prev,
-        w_prev=opts.get('consistency', 0.0), ay=opts.get('ay', 0.0), v=v, info=opts.get('info'))
+        w_prev=opts.get('consistency', 0.0), ay=opts.get('ay', 0.0), v=v, info=opts.get('info'),
+        # added (bend_gentle): the waypoints' speed where the car is (the fastest of the next 2 m)
+        v_gentle=float(np.max(path[:max(int(2.0 / ds), 1), 3])) if opts.get('gentle', False) else 0.0)
     return path, o_path, i0, ok
 
 
@@ -1153,6 +1231,17 @@ class MPPI(Node):
         self.declare_parameter('latency_comp', -1.0)
         # True: replay the commands sent during the last latency_comp s; False: hold the last one
         self.declare_parameter('latency_history', False)
+        # added: the delay has two parts that are not predicted the same way.
+        #   latency_comp  the commands sent in the last latency_comp s have not reached the pose yet: replayed
+        #                 in order (the pose's age when the step starts + command -> the car turns)
+        #   latency_hold  after that the car keeps the last command until this step's one is out: held for
+        #                 latency_hold s more (the time one step takes). -1 = the measured step time
+        # 0 (default) = one number for both, as before. With one number, more of it replays commands the
+        # pose has already answered: 0.19 -> 0.26 on the car (bag run_1202_124859) doubled the wobble.
+        # Measured in the bags of 2026-11-30 / 12-02: fused pose 0.015 s old, pose stamp -> command out
+        # 0.084-0.099 s with h2h (0.070 without), command -> servo 0.004 s, servo -> yaw rate like a delay
+        # of 0.12-0.15 s (0.07 s + a first-order lag of 0.08-0.10 s)
+        self.declare_parameter('latency_hold', 0.0)
         # speed command while accelerating: v + a0 * accel_lead_time (README: v + a0 * DT).
         # The simulator's speed controller is proportional (gain ~4.76 when speeding up), so
         # v + a0*DT only gives ~0.7 m/s^2; 0.21 s (= 1/4.76) gives the planned acceleration.
@@ -1323,8 +1412,26 @@ class MPPI(Node):
         self.declare_parameter('yaw_gain_right', 1.0)
         gain_left = float(np.clip(self.get_parameter('yaw_gain_left').value, 0.5, 1.5))
         gain_right = float(np.clip(self.get_parameter('yaw_gain_right').value, 0.5, 1.5))
+        # added: understeer. yaw rate = gain * v tan(delta) / (WB + understeer_k v^2) [understeer_k: rad per
+        # m/s^2], and with understeer_ay [m/s^2] the lateral acceleration of that saturates: a_y =
+        # understeer_ay tanh(a_y / understeer_ay). 0 = off, each. Fit of 11 bags (race3_0001-0005, final_run1
+        # of 2026-11-30, test_NAME / understeer of 2026-12-02, by hand radius_041, grip_left,
+        # grip_large_servo): understeer_k 0.009, understeer_ay 5.4, yaw_gain_left 1.33, yaw_gain_right 1.18
+        # (the four go together; leaving one bag out: 0.0087-0.0096, 5.33-5.45). Model yaw rate / measured:
+        # the constant gains 1.3-1.75 at 2-4 m/s with more than 0.2 rad of steering (corners) and 1.6 at
+        # 6 m/s on the straights; this 0.88-1.00.
+        # A first try, understeer_k 0.016 alone from the corners of 2026-11-30, said the car turns 0.44 x
+        # the bicycle model at 6 m/s; on the straights (small angles) it turns 0.60-0.73 x. MPPI steered
+        # 1.4-1.9 x too much there: bag `understeer`, the wobble grew to +-2.5 rad/s in 1.5 s at 6 m/s and
+        # the car spun. In the rollouts, the latency prediction and the detour planner's tightest turn
+        self.declare_parameter('understeer_k', 0.0)
+        self.declare_parameter('understeer_ay', 0.0)
+        understeer_k = float(np.clip(self.get_parameter('understeer_k').value, 0.0, 0.05))
+        understeer_ay = max(float(self.get_parameter('understeer_ay').value), 0.0)
         overrides = dict(MAX_SPEED=float(self.get_parameter('max_speed').value),
                          WB=MPPIConfig.WB / yaw_gain,
+                         UNDERSTEER_K=understeer_k,
+                         UNDERSTEER_AY=understeer_ay,
                          YAW_GAIN_LEFT=gain_left,
                          YAW_GAIN_RIGHT=gain_right,
                          MAX_STEER=steer_left,
@@ -1349,7 +1456,14 @@ class MPPI(Node):
         self.get_logger().info(
             f'model: tightest turn left {c.WB / (c.YAW_GAIN_LEFT * np.tan(c.MAX_STEER)):.2f} m, '
             f'right {c.WB / (c.YAW_GAIN_RIGHT * np.tan(-c.MIN_STEER)):.2f} m '
-            f'(yaw gain {yaw_gain:.2f}, left x{c.YAW_GAIN_LEFT:.2f}, right x{c.YAW_GAIN_RIGHT:.2f})')
+            f'(yaw gain {yaw_gain:.2f}, left x{c.YAW_GAIN_LEFT:.2f}, right x{c.YAW_GAIN_RIGHT:.2f})'
+            + (f'; understeer_k {c.UNDERSTEER_K:.4f}, understeer_ay {c.UNDERSTEER_AY:.1f}: yaw rate x '
+               + ', '.join(f'{yaw_rate(vv, 0.02, c, np) / (vv * np.tan(0.02) / MPPIConfig.WB):.2f} at {vv:g} m/s'
+                           for vv in (2.0, 4.0, 6.0))
+               + ' of the bicycle model for small angles; tightest turn at 4 m/s left '
+               f'{4.0 / float(yaw_rate(4.0, c.MAX_STEER, c, np)):.2f} m, right '
+               f'{-4.0 / float(yaw_rate(4.0, c.MIN_STEER, c, np)):.2f} m'
+               if c.UNDERSTEER_K > 0.0 or c.UNDERSTEER_AY > 0.0 else ''))
 
         # reference speeds above the speed cap would fight the speed penalty: clip them
         # (raise the cap with the max_speed parameter, e.g. max_speed:=8.0 for an 8 m/s csv)
@@ -1389,6 +1503,16 @@ class MPPI(Node):
         self.declare_parameter('slow_front_free', 3.0)
         self.declare_parameter('slow_side_stop', 0.2)
         self.declare_parameter('slow_side_free', 0.6)
+        # added: True = while the detour planner has a free, drivable plan, the factor comes from the
+        # returns within slow_path_width [m] of that plan (by their distance along it), not from the cone
+        # ahead and the sides: the car is not slowed by what the plan passes. Bag run_1202_133959: the
+        # factor acted in 5.7 % of the steps, by the cone in 81 % of them, and the return that set it was
+        # more than 0.25 m beside the car's straight-ahead line in 91 % (median 0.99 m ahead, 0.34 m to
+        # the side). Something closer than slow_path_near [m] to the laser: cone and sides as before (the
+        # closest the car came to anything in that bag: 0.21 m). NOT driven on the car
+        self.declare_parameter('slow_on_path', False)
+        self.declare_parameter('slow_path_width', 0.30)
+        self.declare_parameter('slow_path_near', 0.35)
         # shift the reference sideways when it runs through an obstacle (avoids getting stuck)
         self.declare_parameter('shift_ref', True)
         self.declare_parameter('bend_lookahead', 4.0)  # [m] of path the offsets are planned over
@@ -1421,6 +1545,10 @@ class MPPI(Node):
         # that curve allows, braking for it with bend_decel [m/s^2] (plan_lateral_offsets_curv: ay, info)
         self.declare_parameter('bend_ay', 0.0)
         self.declare_parameter('bend_decel', 2.5)
+        # added (with bend_ay): True = a detour's curves as gentle as the car needs them at the waypoints'
+        # speed there, where such a detour exists, not as sharp as the speed it has now allows
+        # (plan_lateral_offsets_curv v_gentle). NOT driven on the car
+        self.declare_parameter('bend_gentle', False)
         self.bend_vlim = None    # (distances [m], speeds [m/s]) of the last detour plan
         self.declare_parameter('bend_lookahead_fast', 0.0)
         self.declare_parameter('bend_look_time', 1.35)
@@ -1431,7 +1559,10 @@ class MPPI(Node):
         self.bend_log = None
         if self.get_parameter('bend_log').value:
             self.bend_log = open(self.get_parameter('bend_log').value, 'w', buffering=1)
-            self.bend_log.write('t,x,y,yaw,v,grid_ms,bend_ms,ok,narrow_d,d_start,o_max,' + ','.join(f'o{k}' for k in range(1, 9)) + ',v_bend\n')
+            self.bend_log.write('t,x,y,yaw,v,grid_ms,bend_ms,ok,narrow_d,d_start,o_max,' + ','.join(f'o{k}' for k in range(1, 9)) + ',v_bend'
+                                # added: what held the reference speed in this step: the scan factor, the factor
+                                # after the detour / narrow-gap rules, the speed cap (follow, detour curves, hold)
+                                ',f_obs,f_slow,v_cap\n')
         # added: brake for a narrow gap on the planned path ahead (narrow_gap_ahead): reference speed
         # <= sqrt(narrow_speed^2 + 2 narrow_decel (d - v latency)) with d the distance to the first point
         # of the bent path with < narrow_clearance [m] clearance. 0 = off
@@ -1541,6 +1672,21 @@ class MPPI(Node):
         self.declare_parameter('h2h_standing_cars', True)  # tracked objects that stand still count as car bodies
         self.declare_parameter('h2h_scan_motion', True)    # bring the scan from its own time to the pose's
         self.declare_parameter('h2h_standing_speed', 1.8)  # [m/s] past a car that stands on the track
+        # added: a standing object closer than this [m] to a wall of the map is not a car that stands on the
+        # track: no car body in the cost and no h2h_standing_speed for it (the obstacle grid still has it).
+        # 0 = off. Bag run_1202_143040, raceline v6: where the real boundary is 0.2-0.3 m inside the map's
+        # wall (corner at s 42-46) the tracker has a standing object, and the reference went down to 1.8 m/s
+        # there every lap with the detour plan free and no scan factor; 77 % of the steps with a speed cap
+        # in that bag had no curve limit from the detour plan at all. NOT driven on the car
+        self.declare_parameter('h2h_standing_wall', 0.0)
+        # added: the inside line of a tight corner when the car ahead takes it wide (h2h.py Tactician._dive).
+        # h2h_dive_out [m]: that car is this far outside of the raceline (0 = off); h2h_dive_kappa [1/m]:
+        # a corner this tight; h2h_dive_gap [m]: from at most this far behind it; h2h_dive_dv [m/s]: closing
+        # speed while still behind it. NOT driven on the car
+        self.declare_parameter('h2h_dive_out', 0.0)
+        self.declare_parameter('h2h_dive_kappa', 0.6)
+        self.declare_parameter('h2h_dive_gap', 2.5)
+        self.declare_parameter('h2h_dive_dv', 1.0)
         self.declare_parameter('h2h_react_time', 0.35)
         # the laser sees a car's rear box (12 x 12 x 20 cm, required on every car): True = a cluster
         # is that box, the car's center 0.23 m ahead of it; False = a cluster is the car's body
@@ -1654,7 +1800,9 @@ class MPPI(Node):
                                              follow_time=float(gp('h2h_follow_time')),
                                              follow_decel=float(gp('h2h_follow_decel')), a_lat=float(opts['a_lat']),
                                              grip_use=float(gp('h2h_grip_use')), pass_wait=float(gp('h2h_pass_wait')),
-                                             react_time=float(gp('h2h_react_time')))
+                                             react_time=float(gp('h2h_react_time')),
+                                             dive_out=float(gp('h2h_dive_out')), dive_kappa=float(gp('h2h_dive_kappa')),
+                                             dive_gap=float(gp('h2h_dive_gap')), dive_dv=float(gp('h2h_dive_dv')))
             self.h2h_tac.sb_model = self.h2h_sb_model if gp('h2h_sb_model') else None
             self.h2h_seq = -1       # scan the tracker was last updated with
             self.h2h_t = None       # its time
@@ -1668,7 +1816,10 @@ class MPPI(Node):
             if gp('h2h_log'):
                 self.h2h_log = open(gp('h2h_log'), 'w')
                 self.h2h_log.write('t,state,side,s_e,d_e,v_e,gap,d_opp,v_opp,v_cap,d_pass,n_moving,a_cmd,steer_cmd,dt_trk,'
-                                   'f_slow,v_ref0,v_refH,f_obs,narrow_d,sb_lead,sb_slow,corner_slow,sb_early,sb_te,sb_to,sb_sc,d_ref\n')
+                                   'f_slow,v_ref0,v_refH,f_obs,narrow_d,sb_lead,sb_slow,corner_slow,sb_early,sb_te,sb_to,sb_sc,d_ref,'
+                                   # added: age_ms = the pose's stamp -> the start of this step; step_ms = start of the
+                                   # step -> command published, of the step before (as a_cmd, steer_cmd)
+                                   'age_ms,step_ms\n')
             self.get_logger().info(f'head-to-head ON: waiting for {gp("h2h_map_topic")}; '
                                    f'pass {"on" if gp("h2h_pass") else "off"}, '
                                    f'opp radius {cfg.OPP_RADIUS} / margin {cfg.OPP_MARGIN} m')
@@ -1724,6 +1875,9 @@ class MPPI(Node):
             v = self.measured_speed  # real car: speed from the VESC
         x0 = np.array([p.x, p.y, yaw, v])
         t_start = time.perf_counter()
+        # added (h2h_log age_ms): how old the pose's stamp is when this step starts
+        self.pose_age = (self.get_clock().now().nanoseconds * 1e-9
+                         - (odom_msg.header.stamp.sec + 1e-9 * odom_msg.header.stamp.nanosec))
         if self.last_cb is not None:
             self.max_gap = max(self.max_gap, t_start - self.last_cb)
         self.last_cb = t_start
@@ -1733,12 +1887,16 @@ class MPPI(Node):
         lat = float(self.get_parameter('latency_comp').value)
         if lat < 0.0:
             lat = min(self.comp_time, 0.2)
+        # added (latency_hold): then the last command, held for this long (see the parameter)
+        hold_s = float(self.get_parameter('latency_hold').value)
+        if hold_s < 0.0:
+            hold_s = min(self.comp_time, 0.2)
         if self.last_t is None:  # first message / cold start: nothing to compensate yet
-            lat = 0.0
-        if lat > 1e-3:
+            lat = hold_s = 0.0
+        if lat + hold_s > 1e-3:
             a_prev, d_prev = self.last_cmd
-            n_sub = int(np.ceil(lat / 0.01))
-            h = lat / n_sub
+            n_sub = int(np.ceil((lat + hold_s) / 0.01))
+            h = (lat + hold_s) / n_sub
             # added (latency_history): over the delay the car still gets the commands sent during the
             # last `lat` s, in order -- not the last one held. With lat ~0.3 s holding the last one
             # predicted heading errors of 30+ deg whenever the steering changed (closed-loop sim)
@@ -1772,13 +1930,13 @@ class MPPI(Node):
             d_act = self.steer_act
             for j in range(n_sub):
                 if hist:
-                    a_prev, d_prev = cmd_at(now - lat + j * h)   # the command active then
+                    # the command active then (past `now`: the newest one, held for latency_hold)
+                    a_prev, d_prev = cmd_at(now - lat + j * h)
                 if rate > 0.0:
                     d_act += float(np.clip(d_prev - d_act, -rate * h, rate * h))
                     d_prev = d_act
-                g_side = cfg.YAW_GAIN_LEFT if d_prev > 0.0 else cfg.YAW_GAIN_RIGHT
                 x0 = x0 + h * np.array([x0[3] * np.cos(x0[2]), x0[3] * np.sin(x0[2]),
-                                        g_side * x0[3] * np.tan(d_prev) / cfg.WB, a_prev])
+                                        float(yaw_rate(x0[3], d_prev, cfg, np)), a_prev])
             x0[3] = float(np.clip(x0[3], cfg.MIN_SPEED, cfg.MAX_SPEED))
         v_plan = float(x0[3])   # the speed when the command of this step takes effect
 
@@ -1801,7 +1959,7 @@ class MPPI(Node):
             v_cap = 0.0
         if self.h2h and scan is not None:
             t_pose = odom_msg.header.stamp.sec + 1e-9 * odom_msg.header.stamp.nanosec
-            scan, opp_pred, v_cap, wps_h2h = self.h2h_step(scan, p.x, p.y, yaw, v, t_pose, lat)
+            scan, opp_pred, v_cap, wps_h2h = self.h2h_step(scan, p.x, p.y, yaw, v, t_pose, lat + hold_s)
         if time.time() < self.start_time:
             v_cap = 0.0
         hold = self.hold_reason(p.x, p.y)   # added: deadman released / pose far from the raceline
@@ -1829,13 +1987,27 @@ class MPPI(Node):
                                            front_free=float(self.get_parameter('slow_front_free').value),
                                            side_stop=float(self.get_parameter('slow_side_stop').value),
                                            side_free=float(self.get_parameter('slow_side_free').value))
+            # added (slow_on_path): while the last detour plan is free and drivable, only what lies on that
+            # plan slows the car, not what it passes. Not when something is closer than slow_path_near
+            # to the laser: then the cone and the sides count as before
+            path_xy = getattr(self, 'last_bent_path', None)
+            if (f_slow < 1.0 and self.get_parameter('slow_on_path').value and self.bend_ok
+                    and path_xy is not None and self.get_parameter('shift_ref').value):
+                near = r_slow[np.isfinite(r_slow) & (r_slow > max(float(scan[2]), 0.1)) & (np.abs(scan[1]) < 0.5 * np.pi)]
+                if not len(near) or float(np.min(near)) >= float(self.get_parameter('slow_path_near').value):
+                    f_slow = max(f_slow, path_speed_factor(
+                        r_slow, scan[1], p.x + self.lidar_offset * np.cos(yaw), p.y + self.lidar_offset * np.sin(yaw),
+                        yaw, path_xy, float(self.get_parameter('slow_path_width').value),
+                        f_min=float(self.get_parameter('slow_min_factor').value),
+                        d_stop=float(self.get_parameter('slow_front_stop').value),
+                        d_free=float(self.get_parameter('slow_front_free').value)))
         f_obs = f_slow   # for the h2h log: the part from returns near the car
         if scan is not None and not self.bend_ok and self.get_parameter('bend_fail_slow').value:
             # added: the last detour plan found no free, drivable line -> slow down early
             f_slow = min(f_slow, float(self.get_parameter('slow_min_factor').value))
         if scan is not None and self.narrow_d is not None:
             # added: narrow gap ahead on the last detour plan -> brake in time to reach it at narrow_speed
-            lat_s = max(float(self.get_parameter('latency_comp').value), 0.0)
+            lat_s = max(float(self.get_parameter('latency_comp').value), 0.0) + hold_s
             d = self.narrow_d - max(v, 0.0) * (lat_s + cfg.DT)   # the plan is one step old
             # (its own name: as `v_cap` this replaced the head-to-head follow cap whenever a narrow
             # gap was in sight, and the car accelerated at full throttle 1.4 m/s over the cap into
@@ -1854,7 +2026,7 @@ class MPPI(Node):
         if scan is not None and self.bend_vlim is not None:
             # added (bend_ay): the curves of the last detour plan, each with the speed the tyres allow
             # there: be that slow when the car gets there
-            d_b = self.bend_vlim[0] - max(v, 0.0) * (max(float(self.get_parameter('latency_comp').value), 0.0) + cfg.DT)
+            d_b = self.bend_vlim[0] - max(v, 0.0) * (max(float(self.get_parameter('latency_comp').value), 0.0) + hold_s + cfg.DT)
             v_cap = min(v_cap, float(np.min(np.sqrt(
                 self.bend_vlim[1] ** 2 + 2.0 * float(self.get_parameter('bend_decel').value) * np.maximum(d_b, 0.0)))))
         wps = self.waypoints if wps_h2h is None else wps_h2h  # PASS: the line next to the opponent
@@ -1936,7 +2108,8 @@ class MPPI(Node):
                     f'{time.time():.3f},{p.x:.3f},{p.y:.3f},{yaw:.3f},{v:.2f},{1e3 * (tb - tg):.2f},{1e3 * (te - tb):.2f},'
                     f'{int(self.bend_ok)},{-1.0 if self.narrow_d is None else self.narrow_d:.2f},'
                     f'{0.1 * far[0] if len(far) else -1.0:.1f},{o[int(np.argmax(np.abs(o)))]:.2f},' + ','.join(at)
-                    + (f',{float(np.min(self.bend_vlim[1])):.2f}' if self.bend_vlim is not None else ',inf') + '\n')
+                    + (f',{float(np.min(self.bend_vlim[1])):.2f}' if self.bend_vlim is not None else ',inf')
+                    + f',{f_obs:.2f},{f_slow:.2f},{min(float(v_cap), 99.0):.2f}\n')
 
         # a new random key at every step, so MPPI draws new samples
         subkey = self.next_key()
@@ -2046,6 +2219,7 @@ class MPPI(Node):
         self.last_cmd = (a0, delta0)
         self.cmd_hist.append((time.monotonic(), a0, delta0))
         t_e = time.perf_counter()
+        self.step_time = t_e - t_start   # added (h2h_log step_ms): start of the step -> command published
 
         # odom stamp age at publish time (includes the particle filter's delay)
         age = self.get_clock().now().nanoseconds * 1e-9 - t
@@ -2117,7 +2291,7 @@ class MPPI(Node):
                     hold_blind=bool(gp('bend_hold_blind')), curvature=bool(gp('bend_curvature')),
                     curv_scale=float(gp('bend_curv_scale')), station=float(gp('bend_station')),
                     consistency=float(gp('bend_consistency')), map_prior=self.map_obs is not None,
-                    ay=float(gp('bend_ay')), info={})
+                    ay=float(gp('bend_ay')), gentle=bool(gp('bend_gentle')), info={})
         path, o_path, i0, self.bend_ok = detour_offsets(self.waypoints, px, py, yaw, v, obs,
                                                         (scan[0], scan[1]), self.lidar_offset, cfg, opts,
                                                         self.prev_bend)
@@ -2296,6 +2470,9 @@ class MPPI(Node):
         if self.get_parameter('h2h_standing_cars').value:
             standing = sorted((tr for tr in tracks if not tr.moving and np.hypot(tr.c[0] - cx, tr.c[1] - cy) < 6.0),
                               key=lambda tr: np.hypot(tr.c[0] - cx, tr.c[1] - cy))
+            wall_min = float(self.get_parameter('h2h_standing_wall').value)
+            if wall_min > 0.0 and frame.wall_dist is not None:   # added: next to a wall = part of the track's edge
+                standing = [tr for tr in standing if float(frame.clearance(tr.c[0], tr.c[1])) >= wall_min]
             cars = (moving + standing)[:cfg.OPP_MAX]
             # Come up to a car that stands on the track no faster than the ego can still brake,
             # down to h2h_standing_speed next to it: it may move off. (An opponent that started
@@ -2405,7 +2582,8 @@ class MPPI(Node):
                 f'{tac.d_pass:.2f},{len(moving)},{self.last_cmd[0]:.2f},{self.last_cmd[1]:.3f},{dt_trk:.3f},'
                 + '{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}'.format(*getattr(self, 'h2h_dbg', (1.0, 0.0, 0.0, 1.0, -1.0)))  # of the last step
                 + f',{tac.sb_lead:.2f},{tac.sb_slow:.2f},{tac.cs_use if tac.cs_use is not None else np.nan:.3f}'
-                + ',{:.2f},{:.2f},{:.2f},{:.1f}'.format(tac.sb_dbg[0], tac.sb_dbg[1], tac.sb_vin, tac.sb_dbg[3]) + f',{getattr(self, "h2h_dref", 0.0):.2f}\n')
+                + ',{:.2f},{:.2f},{:.2f},{:.1f}'.format(tac.sb_dbg[0], tac.sb_dbg[1], tac.sb_vin, tac.sb_dbg[3]) + f',{getattr(self, "h2h_dref", 0.0):.2f}'
+                + f',{1e3 * getattr(self, "pose_age", np.nan):.0f},{1e3 * getattr(self, "step_time", np.nan):.0f}\n')
         now = time.monotonic()
         if now - self.h2h_pub_t > 0.05:  # 20 Hz: markers for the viewer, the nearest car as odometry
             self.h2h_pub_t = now

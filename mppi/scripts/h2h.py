@@ -318,7 +318,8 @@ class Tactician:
                  sb_commit=False, claim=True, claim_dv=0.2, pass_min_time=0.8, brake_look=2.5,
                  pass_look=3.5, pass_path_kappa=0.35, beside_sep=0.36, drop_dv=0.5, drop_rate=1.2,
                  pass_wait=3.0, beside_gap=0.2, a_lat=4.3, grip_use=0.0, pass_dv=0.8,
-                 kappa_inside=0.6, kappa_steer=0.75, slow_pace=0.5, pace_accel=0.8):
+                 kappa_inside=0.6, kappa_steer=0.75, slow_pace=0.5, pace_accel=0.8,
+                 dive_out=0.0, dive_kappa=0.6, dive_gap=2.5, dive_look=3.0, dive_dv=1.0):
         self.f = frame
         self.lat_sep, self.min_lat_sep, self.wall_margin = lat_sep, min_lat_sep, wall_margin
         self.pass_kappa, self.min_dv, self.look = pass_kappa, min_dv, look
@@ -341,6 +342,11 @@ class Tactician:
         # corners, judged by the speed driven there (see _kappa_limits)
         self.a_lat, self.grip_use, self.pass_dv = a_lat, grip_use, pass_dv
         self.kappa_inside, self.kappa_steer, self.slow_pace = kappa_inside, kappa_steer, slow_pace
+        # added (dive, see _dive): dive_out [m] = 0: off
+        self.dive_out, self.dive_kappa, self.dive_gap = dive_out, dive_kappa, dive_gap
+        self.dive_look, self.dive_dv = dive_look, dive_dv
+        self.dive = False      # a dive is running
+        self.dives = 0
         self.vo_f, self.vo_of, self.t_last = 0.0, None, None   # smoothed speed of the target
         self.pace = None       # of the target, relative to the raceline's speeds; None: not known yet
         self.pace_accel = pace_accel   # [m/s^2] a car gaining speed faster than this has no pace yet
@@ -459,6 +465,8 @@ class Tactician:
             self._set(self.FREE, 0, None, t, '')
             return
         if self._hold_inside(s_e, d_e, v_e, best, best_gap, t):
+            return
+        if self._dive(s_e, d_e, v_e, best, best_gap, t):
             return
         tr, gap = best, best_gap
         v_free = float(np.mean(f.wps[f.window(s_e, s_e + 6.0), 3]))  # what the ego could drive here
@@ -1355,6 +1363,54 @@ class Tactician:
         sep = float(np.clip(abs(d_e - tr.d), self.min_lat_sep - 0.1, self.lat_sep))
         self.d_pass = side * min(side * (tr.d + side * sep), wall)
         self._set(self.PASS, side, tr, t, f'holding the inside ({"left" if side > 0 else "right"}), gap {gap:+.1f} m')
+        return True
+
+    def _dive(self, s_e, d_e, v_e, tr, gap, t):
+        """Added (dive_out > 0): the car ahead has left the raceline to the OUTSIDE of a tight corner (a
+        hairpin taken wide: it is dive_out m or more outside of the raceline where |kappa| >= dive_kappa,
+        or will be within dive_look m). The raceline is the inside line there (it runs along the apex),
+        and it is free: the ego stays on it and stops following -- no speed cap of the car ahead, only
+        dive_dv m/s faster than that car while the ego is still behind it. A pass does not start in a
+        corner otherwise ('ego in corner', 'bend ahead', 'no stretch': those are about moving OUT of the
+        line next to a car; here the ego does not leave its line).
+        Next to the car on the inside, _hold_inside (before this) keeps the place. The dive ends when the
+        car ahead comes back to within dive_out - 0.2 m of the raceline while the ego is still behind it
+        (FOLLOW again, with its cap), or at the end of the corner (the rules for a running pass take
+        over). NOT driven on the car."""
+        was, self.dive = self.dive and tr is self.target and self.state == self.PASS, False
+        if self.dive_out <= 0.0:
+            return False
+        f = self.f
+        k = f.kappa[f.window(tr.s - 1.0, tr.s + self.dive_look)]
+        k_big = float(k[int(np.argmax(np.abs(k)))])
+        if abs(k_big) < self.dive_kappa:
+            return False
+        inside = int(np.sign(k_big))
+        out = -inside * tr.d                       # the car ahead: this far outside of the raceline
+        if was:
+            ok = out >= self.dive_out - 0.2 or gap < CAR_LENGTH
+        else:
+            # from behind it, on the ego's own line, with the car not on its way back in, and not
+            # straight after a pass or a dive that was given up
+            ok = (out >= self.dive_out and CAR_LENGTH < gap < self.dive_gap and abs(d_e) < 0.35
+                  and inside * tr.vd < 0.5 and t - self.t_block > self.cooldown)
+        if not ok:
+            if was:   # the door is closing and the ego is not next to the car: behind it again
+                self.t_block = t
+                self.passes_given_up += 1
+                self._set(self.FOLLOW, 0, tr, t, f'dive given up: the car is {out:+.2f} m outside, gap {gap:+.1f} m')
+            return False
+        if not was:
+            self.t_pass = self.t_start = t
+            self.passes += 1
+            self.dives += 1
+            self.switched = False
+        self.dive = True
+        self.d_pass = 0.0                          # the raceline
+        if gap > 0.0:
+            self.v_cap = max(tr.vs, self.vo_f) + self.dive_dv
+        self._set(self.PASS, inside, tr, t,
+                  f'dive inside ({"left" if inside > 0 else "right"}): the car is {out:.2f} m outside, gap {gap:+.1f} m')
         return True
 
     def _kappa_limits(self, pace):

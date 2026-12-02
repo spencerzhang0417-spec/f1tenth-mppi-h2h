@@ -71,7 +71,24 @@ ARGUMENTS = [
     ('deadman_button', '8', 'joy button to hold while driving (8 = left trigger of the 8BitDo pad); -1 = none'),
     ('fused_pose', 'true', 'false: the particle filter\'s pose as it is (no gyro on the car)'),
     ('opp_box', 'true', 'the car ahead carries the 12 cm rear box; false = the laser sees its whole body'),
-    ('log', 'true', 'one csv line per control step in ~/h2h_logs (ego only)'),
+    ('understeer', 'false', 'true: the model turns less with speed and lateral acceleration (UNDERSTEER '
+                            'below). This set NOT driven on the car'),
+    ('latency_split', 'false', 'true: the delay in two parts (LATENCY_SPLIT below: the commands of the last 0.15 s '
+                               'replayed, then the last one held for the measured step time). NOT driven on the car'),
+    ('bend_gentle', 'false', 'true: a detour comes back onto the line with curves for the speed of the raceline '
+                             'there, not as sharp as the speed the car has now allows (mppi_node.py bend_gentle): '
+                             'the car is not held at the speed it braked to. NOT driven on the car'),
+    ('slow_on_path', 'false', 'true: while the detour plan is free, only obstacles on that plan slow the car, '
+                              'not what it passes (mppi_node.py slow_on_path). NOT driven on the car'),
+    ('dive_out', '0.0', '[m] > 0: in a tight corner, when the car ahead is this far outside of the raceline, the ego '
+                        'keeps the raceline (the inside) and stops following it (h2h.py _dive), e.g. 0.7. 0 = off. '
+                        'NOT driven on the car'),
+    ('standing_speed', '1.8', '[m/s] the speed past an object that stands on the track (it may be a car that moves off). '
+                              'It holds from 1.2 m before the object until 0.3 m after it'),
+    ('standing_wall', '0.0', '[m] a standing object closer than this to a wall of the map is the edge of the track, '
+                             'not a car: no speed limit and no car body for it. 0 = off. NOT driven on the car'),
+    ('log', 'true', 'one csv line per control step in ~/h2h_logs: h2h_<time>.csv (ego only) and bend_<time>.csv '
+                    '(the detour plan and what held the reference speed)'),
     ('params', '', 'json of mppi_node parameters that replace the ones set here, e.g. {"h2h_follow_time": 0.3}'),
 ]
 
@@ -116,9 +133,17 @@ H2H_CAR = {
     # Nothing measured below 0.30 rad.
     'yaw_gain_left': 1.07,
     'yaw_gain_right': 1.0,
+    # understeer: the model turns less with speed and with lateral acceleration (mppi_node.py understeer_k).
+    # 0 = off. The constant gains above are right below 2 m/s only: the model's yaw rate is 1.3-1.75 x the
+    # car's at 2-4 m/s in the corners. understeer:=true sets UNDERSTEER below (the four values go together)
+    'understeer_k': 0.0,
+    'understeer_ay': 0.0,
     # safety, car only
     'pose_timeout': 0.25,          # [s] without a pose: speed 0
-    'max_line_dist': 1.5,          # [m] from the raceline: stand (wrong map, or no start pose)
+    # [m] from the raceline: stand (wrong map, or no start pose). 0 = off. Was 1.5: it stopped the car
+    # after every obstacle or spin that left it further out (2026-12-02), taken out on request. Without it
+    # the car drives from wherever the localization says it is: check the pose in Foxglove before the start
+    'max_line_dist': 0.0,
 }
 # fused_pose:=true: the rear axle's pose, up to date
 FUSED_POSE = {
@@ -144,6 +169,36 @@ PF_POSE = {
     'lidar_offset': 0.0,
     'h2h_center_offset': -0.105,
     'h2h_pose_lag': 0.125,
+}
+
+
+# understeer:=true: fit of 11 bags (2026-11-30 and 12-02, driven by MPPI and by hand; mppi_node.py
+# understeer_k): yaw rate = gain * v tan(delta) / (0.33 + understeer_k v^2), its lateral acceleration
+# saturating at understeer_ay. The first set (understeer_k 0.016, gains 1.25 / 1.11, no saturation) made the
+# car wobble and spin on the straight at 6 m/s (bag `understeer`): do not use it
+UNDERSTEER = {
+    'understeer_k': 0.009,
+    'understeer_ay': 5.4,
+    'yaw_gain_left': 1.33,
+    'yaw_gain_right': 1.18,
+}
+
+
+# latency_split:=true (mppi_node.py latency_hold). latency_comp alone replays the commands of the last
+# 0.19 s and stops at the start of the step. The delay measured in the bags is 0.23-0.25 s with h2h, of
+# which ~0.15 s are commands that have not reached the pose yet (replay) and 0.07-0.09 s the time the step
+# takes, with the last command held. Replaying the bags' own commands, heading the plan starts from against
+# the heading the car had when the command acted, rms over 6 bags (command -> turn 0.13 s):
+#                           constant gains    understeer:=true
+#   latency_comp 0.19       0.128 rad         0.102
+#   latency_comp 0.26       0.198             0.123     (driven: bag run_1202_124859, the wobble doubled)
+#   latency_comp 0.15       0.106             0.111
+#   0.15 + step time        0.135             0.089
+# So: this goes with understeer:=true. With the constant gains the model turns too much, and a longer
+# prediction only adds to that. For fused_pose:=true; the particle filter's own pose is 0.125 s older
+LATENCY_SPLIT = {
+    'latency_comp': 0.15,
+    'latency_hold': -1.0,
 }
 
 
@@ -180,6 +235,11 @@ def car_config(a):
         # grip limit, 5.5-5.8 m/s: rear-end hits in 3 of 4 runs; with 2.5: 12 passes, none touched.
         # NOT driven on the car yet. 0 = off
         'bend_ay': a_lat,
+        'bend_gentle': yes('bend_gentle'),
+        'slow_on_path': yes('slow_on_path'),
+        'h2h_dive_out': float(a['dive_out']),
+        'h2h_standing_speed': float(a['standing_speed']),
+        'h2h_standing_wall': float(a['standing_wall']),
         'v_min': min(float(p['v_min']), 0.6 * v_max),
         'max_speed': v_max + 0.5,      # MPPI's cap: above the reference, or the reference is clipped to it
         'deadman_button': int(a['deadman_button']),
@@ -197,6 +257,16 @@ def car_config(a):
         log_dir = os.path.expanduser('~/h2h_logs')
         os.makedirs(log_dir, exist_ok=True)
         p['h2h_log'] = os.path.join(log_dir, time.strftime('h2h_%Y%m%d_%H%M%S.csv'))
+    if yes('log') and not defender:
+        log_dir = os.path.expanduser('~/h2h_logs')
+        os.makedirs(log_dir, exist_ok=True)
+        p['bend_log'] = os.path.join(log_dir, time.strftime('bend_%Y%m%d_%H%M%S.csv'))
+    if yes('understeer'):
+        p.update(UNDERSTEER)
+    if yes('latency_split'):
+        p.update(LATENCY_SPLIT)
+        if not yes('fused_pose'):
+            p['latency_comp'] += 0.125
     overrides = json.loads(a['params'] or '{}')
     if 'grid_ahead' in overrides and 'map_grid_ahead' not in overrides:
         overrides['map_grid_ahead'] = overrides['grid_ahead']
