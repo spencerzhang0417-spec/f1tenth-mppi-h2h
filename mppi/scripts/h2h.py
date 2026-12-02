@@ -495,6 +495,22 @@ class Tactician:
             young = t - self.t_start < self.pass_min_time
             win = wins[self.side]
             why = None
+            # Beside the car, on the inside of the corner the stretch ends at: the place to take that
+            # corner from (_hold_inside). Whether the ego gets its nose in is decided where the car
+            # ahead brakes for the corner, not on the straight before it, where both drive the same
+            # top speed and "time to gain" has no end. Given up there for "cannot finish" at a gap of
+            # 0.81 m (kept at 0.79: the rule below starts at overlap_gap), the ego braked behind a car
+            # that 0.4 s later slowed from 4.0 to 2.2 m/s for the corner: most of the 11 switchbacks
+            # lost of 54 (Levine corner 2 -> 3, 2026-11-30).
+            # (the inside of the NEXT corner, up to 20 m ahead: not _open_stretch's inside_end, since
+            # behind a car that covers the inside the stretch ends with "no room" there, which is
+            # what the claim is about; and not `inside` above, which looks 10 m: the passes were
+            # given up 8-10 m before the corner, where it saw none)
+            k_far = f.kappa[f.window(tr.s, tr.s + 20.0)]
+            far = np.nonzero(np.abs(k_far) > self.pass_kappa)[0]
+            inside_next = int(np.sign(k_far[far[0]])) if len(far) else 0
+            standby = win is not None and self.side == inside_next and gap < CAR_LENGTH + 0.3 \
+                and abs(d_e - tr.d) >= self.beside_sep
             if gap > 0.0 and not young:      # nose ahead: never; just started / switched: not yet
                 # (next to the car already, overlapping it: nothing to "get alongside" any more.
                 # Out of a switchback the ego is there at the other car's speed; given up, it
@@ -502,7 +518,7 @@ class Tactician:
                 beside_now = gap < CAR_LENGTH + 0.3 and abs(d_e - tr.d) >= self.beside_sep
                 if t - self.t_pass > self.pass_timeout or (t_b > self.max_pass_time + 1.0 and not beside_now):
                     why = f'not getting alongside (dv {dv:.1f} m/s)'
-                elif win is not None and gap >= self.overlap_gap \
+                elif win is not None and gap >= self.overlap_gap and not standby \
                         and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, 1.0, t_out):
                     why = 'cannot finish before the room ends'
                 elif win is None:
@@ -540,7 +556,8 @@ class Tactician:
                             + max(gap - self.overlap_gap, 0.0) / (win[0] / max(v_o, 0.5))
                 if not self.changed:
                     self.info = f'gap {gap:+.1f} m'
-                if gap >= self.overlap_gap and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, 1.0, t_out):
+                if gap >= self.overlap_gap and not standby \
+                        and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, 1.0, t_out):
                     # (also in the first moments of a pass, when it is not given up yet)
                     self.v_cap = min(self.v_cap, self.vo_f + float(np.sqrt(
                         2.0 * self.follow_decel * max(gap - self.overlap_gap - 0.1, 0.0))))

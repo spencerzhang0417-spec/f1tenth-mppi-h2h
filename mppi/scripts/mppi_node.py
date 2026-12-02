@@ -1095,6 +1095,11 @@ class MPPI(Node):
         self.declare_parameter('max_steer_left', -1.0)
         self.declare_parameter('max_steer_right', -1.0)
         self.declare_parameter('num_samples', int(MPPIConfig.T))  # T: lower it if the car's CPU is slow
+        # added: how far the rollouts look: horizon steps of dt [s] each (20 x 0.05 = 1.0 s). The local
+        # obstacle grid is obs_cells x 5 cm around the car: a rollout beyond it sees no obstacles
+        self.declare_parameter('horizon', int(MPPIConfig.H))
+        self.declare_parameter('dt', float(MPPIConfig.DT))
+        self.declare_parameter('obs_cells', int(MPPIConfig.OBS_CELLS))
         self.declare_parameter('visualize', False)  # rollouts in RViz: debugging / sim video only
         # latency compensation: predict the state forward by the control delay before planning.
         # -1.0 = automatic (measured time of one control step), 0.0 = off, > 0 = fixed delay [s]
@@ -1272,6 +1277,9 @@ class MPPI(Node):
                          MAX_STEER=steer_left,
                          MIN_STEER=-steer_right,
                          T=int(self.get_parameter('num_samples').value),
+                         H=int(self.get_parameter('horizon').value),
+                         DT=float(self.get_parameter('dt').value),
+                         OBS_CELLS=int(self.get_parameter('obs_cells').value),
                          Q=tuple(float(q) for q in self.get_parameter('Q').value),
                          Qf=tuple(float(q) for q in self.get_parameter('Qf').value),
                          R=tuple(float(q) for q in self.get_parameter('R').value),
@@ -1281,6 +1289,7 @@ class MPPI(Node):
                          U_STD=tuple(float(q) for q in self.get_parameter('u_std').value))
         if any(getattr(self.config, k) != val for k, val in overrides.items()):
             self.config = dataclasses.replace(self.config, **overrides)
+            self.U = jnp.zeros((self.config.H, self.config.NU))
         self.get_logger().info(f'steering limits: left {self.config.MAX_STEER:.3f}, '
                                f'right {-self.config.MIN_STEER:.3f} rad')
         c = self.config
