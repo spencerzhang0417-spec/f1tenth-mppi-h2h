@@ -87,6 +87,9 @@ ARGUMENTS = [
                               'It holds from 1.2 m before the object until 0.3 m after it'),
     ('standing_wall', '0.0', '[m] a standing object closer than this to a wall of the map is the edge of the track, '
                              'not a car: no speed limit and no car body for it. 0 = off. NOT driven on the car'),
+    ('steer_ay', '0.0', '[m/s^2] > 0: the steering angle is held to what gives this lateral acceleration at the '
+                        'current speed (mppi_node.py steer_ay_lim), e.g. 4.0 (0.85 x the 4.5-4.9 measured). At 6 m/s '
+                        'about 0.05 rad. Against the straight-line wobble at speed. 0 = off. NOT driven on the car'),
     ('log', 'true', 'one csv line per control step in ~/h2h_logs: h2h_<time>.csv (ego only) and bend_<time>.csv '
                     '(the detour plan and what held the reference speed)'),
     ('params', '', 'json of mppi_node parameters that replace the ones set here, e.g. {"h2h_follow_time": 0.3}'),
@@ -240,6 +243,7 @@ def car_config(a):
         'h2h_dive_out': float(a['dive_out']),
         'h2h_standing_speed': float(a['standing_speed']),
         'h2h_standing_wall': float(a['standing_wall']),
+        'steer_ay_lim': float(a['steer_ay']),
         'v_min': min(float(p['v_min']), 0.6 * v_max),
         'max_speed': v_max + 0.5,      # MPPI's cap: above the reference, or the reference is clipped to it
         'deadman_button': int(a['deadman_button']),

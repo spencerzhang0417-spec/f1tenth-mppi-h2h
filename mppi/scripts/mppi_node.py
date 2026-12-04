@@ -76,6 +76,13 @@ class MPPIConfig:
     # added: the tyres. The lateral acceleration v * yaw rate of the model above goes into saturation at
     # UNDERSTEER_AY [m/s^2]: a_y = UNDERSTEER_AY tanh(a_y of the line above / UNDERSTEER_AY). 0 = off
     UNDERSTEER_AY: float = 0.0
+    # added (zhenpeng): a steering limit that falls with speed. The steering angle is held to what gives
+    # STEER_AY_LIM [m/s^2] of lateral acceleration in the model above (yaw_rate, both sides), never below
+    # STEER_LIM_FLOOR [rad] nor above MIN/MAX_STEER. In the cost, STEER_LIM_W * (|delta| - limit)^2 beyond
+    # it; the command sent is clipped to it. 0 = off (the planner as it was)
+    STEER_AY_LIM: float = 0.0
+    STEER_LIM_FLOOR: float = 0.05
+    STEER_LIM_W: float = 500.0
     MIN_STEER: float = -0.4189  # minimum steering angle [rad]
     MAX_STEER: float = 0.4189  # maximum steering angle [rad]
     MIN_ACCEL: float = -3.0  # minimum acceleration [m/ss]
@@ -136,6 +143,23 @@ def yaw_rate(v, delta, cfg, xp=jnp):
         small = xp.abs(x) < 1e-3
         w = w * xp.where(small, 1.0, xp.tanh(x) / xp.where(small, 1.0, x))
     return w
+
+
+def steer_limit(v, cfg, xp=jnp):
+    """Added (zhenpeng): the largest steering angle [rad] at speed v, (left > 0, right > 0), for which the
+    model's lateral acceleration v * yaw_rate stays at STEER_AY_LIM. Inverts yaw_rate(): the tanh
+    saturation (UNDERSTEER_AY) first, then gain * v^2 tan(delta) / (WB + UNDERSTEER_K v^2). With
+    STEER_AY_LIM 0 the plain limits MAX_STEER / -MIN_STEER. xp: jnp (cost) or np (the command)"""
+    if cfg.STEER_AY_LIM <= 0.0:
+        return xp.full_like(v, cfg.MAX_STEER), xp.full_like(v, -cfg.MIN_STEER)
+    ay = cfg.STEER_AY_LIM
+    if cfg.UNDERSTEER_AY > 0.0:  # a_y of the linear part that saturates to STEER_AY_LIM
+        ay = cfg.UNDERSTEER_AY * xp.arctanh(min(ay / cfg.UNDERSTEER_AY, 0.995))
+    v2 = xp.maximum(v, 0.5) ** 2
+    base = ay * (cfg.WB + cfg.UNDERSTEER_K * v2) / v2
+    left = xp.clip(xp.arctan(base / cfg.YAW_GAIN_LEFT), cfg.STEER_LIM_FLOOR, cfg.MAX_STEER)
+    right = xp.clip(xp.arctan(base / cfg.YAW_GAIN_RIGHT), cfg.STEER_LIM_FLOOR, -cfg.MIN_STEER)
+    return left, right
 
 
 def dynamics(x, u, cfg):
@@ -267,6 +291,12 @@ def cost(X, U, ref, cfg):
     # distance from each predicted position to the closest reference point
     d = jnp.min(jnp.linalg.norm(X[1:, None, :2] - ref[None, :, :2], axis=-1), axis=1)
     c = c + cfg.OFFTRACK_PENALTY * (d > cfg.OFFTRACK_DIST)
+
+    # added (zhenpeng): steering beyond what the tyres take at the speed the step starts with
+    if cfg.STEER_AY_LIM > 0.0:
+        lim_l, lim_r = steer_limit(X[:-1, 3], cfg)
+        delta = U[:, 1]
+        c = c + cfg.STEER_LIM_W * (jnp.maximum(delta - lim_l, 0.0) ** 2 + jnp.maximum(-delta - lim_r, 0.0) ** 2)
     return c
 
 
@@ -1428,7 +1458,17 @@ class MPPI(Node):
         self.declare_parameter('understeer_ay', 0.0)
         understeer_k = float(np.clip(self.get_parameter('understeer_k').value, 0.0, 0.05))
         understeer_ay = max(float(self.get_parameter('understeer_ay').value), 0.0)
+        # added (zhenpeng): steering limit that falls with speed (MPPIConfig.STEER_AY_LIM). On the straights
+        # of 2026-12-02 at 4.5-6 m/s the steering swung 0.3-0.6 rad peak to peak at 1.5-2 Hz and the tail
+        # came out: at 6 m/s about 0.05 rad already asks the tyres' 4.5-4.9 m/s^2. 0 = off
+        self.declare_parameter('steer_ay_lim', 0.0)
+        self.declare_parameter('steer_lim_floor', MPPIConfig.STEER_LIM_FLOOR)
+        self.declare_parameter('steer_lim_w', MPPIConfig.STEER_LIM_W)
+        self.steer_clipped = 0   # commands clipped to the limit since the last log line
         overrides = dict(MAX_SPEED=float(self.get_parameter('max_speed').value),
+                         STEER_AY_LIM=max(float(self.get_parameter('steer_ay_lim').value), 0.0),
+                         STEER_LIM_FLOOR=max(float(self.get_parameter('steer_lim_floor').value), 0.0),
+                         STEER_LIM_W=max(float(self.get_parameter('steer_lim_w').value), 0.0),
                          WB=MPPIConfig.WB / yaw_gain,
                          UNDERSTEER_K=understeer_k,
                          UNDERSTEER_AY=understeer_ay,
@@ -1464,6 +1504,13 @@ class MPPI(Node):
                f'{4.0 / float(yaw_rate(4.0, c.MAX_STEER, c, np)):.2f} m, right '
                f'{-4.0 / float(yaw_rate(4.0, c.MIN_STEER, c, np)):.2f} m'
                if c.UNDERSTEER_K > 0.0 or c.UNDERSTEER_AY > 0.0 else ''))
+        if c.STEER_AY_LIM > 0.0:
+            vs = np.array([2.0, 3.0, 4.0, 5.0, 6.0])
+            lim_l, lim_r = steer_limit(vs, c, np)
+            self.get_logger().info(
+                f'steering limit by speed ON: a_y {c.STEER_AY_LIM:.1f} m/s^2, floor {c.STEER_LIM_FLOOR:.3f} rad, '
+                f'weight {c.STEER_LIM_W:g}: left/right ' + ', '.join(
+                    f'{l:.3f}/{r:.3f} at {vv:g}' for vv, l, r in zip(vs, lim_l, lim_r)) + ' m/s')
 
         # reference speeds above the speed cap would fight the speed penalty: clip them
         # (raise the cap with the max_speed parameter, e.g. max_speed:=8.0 for an 8 m/s csv)
@@ -2151,6 +2198,11 @@ class MPPI(Node):
         U_host = np.asarray(self.U)
         a0 = float(np.clip(U_host[0, 0], cfg.MIN_ACCEL, cfg.MAX_ACCEL))
         delta0 = float(np.clip(U_host[0, 1], cfg.MIN_STEER, cfg.MAX_STEER))
+        if cfg.STEER_AY_LIM > 0.0:  # added (zhenpeng): at the speed the command acts at
+            lim_l, lim_r = steer_limit(np.float64(max(v_plan, 0.0)), cfg, np)
+            clipped = float(np.clip(delta0, -lim_r, lim_l))
+            self.steer_clipped += clipped != delta0
+            delta0 = clipped
         drive = AckermannDriveStamped()
         drive.header.stamp = self.get_clock().now().to_msg()
         drive.header.frame_id = 'ego_racecar/base_link' if self.use_sim else 'base_link'
@@ -2245,6 +2297,9 @@ class MPPI(Node):
                         f'cars {sum(tr.moving for tr in trk)}/{len(trk)}')
             if self.avoid:  # added: where the time goes
                 msg += f', grid {1e3 * self.t_grid:.1f} ms, bend {1e3 * self.t_bend:.1f} ms'
+            if cfg.STEER_AY_LIM > 0.0:  # added (zhenpeng): how often the command hit the speed limit
+                msg += f', steer clipped {self.steer_clipped}'
+                self.steer_clipped = 0
             if self.max_gap > 0.1:  # the car drove blind for > 0.1 s: VM / visualization hiccup
                 self.get_logger().warn(msg + '  <- hiccup')
             else:
