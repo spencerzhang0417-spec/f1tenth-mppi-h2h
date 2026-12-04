@@ -1,14 +1,15 @@
-/* Offline benchmark for the curvature-constrained detour recurrence. */
+/* Native kernel for the curvature-constrained detour recurrence. */
 #include <math.h>
-#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 static double curvature_cost(double ax, double ay, double bx, double by,
-                             double cx, double cy, double ab, double bc,
+                             double cx, double cy, double ab, double bc, double ac,
                              double left, double right, int gentle,
                              double gentle_left, double gentle_right)
 {
     double cross = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    double kappa = 2.0 * cross / (ab * bc * hypot(cx - ax, cy - ay) + 1e-9);
+    double kappa = 2.0 * cross / (ab * bc * ac + 1e-9);
     double excess = fmax(kappa - left, 0.0) / left
                   + fmax(-kappa - right, 0.0) / right;
     if (excess > 0.0)
@@ -23,19 +24,21 @@ static double curvature_cost(double ax, double ay, double bx, double by,
 }
 
 double detour_dp(int station_count, int k_count, int fine_count, int start,
-                 const long long *stations, const double *offsets,
+                 const int64_t *stations, const double *offsets,
                  const double *node, const double *sx, const double *sy,
                  const double *left, const double *right,
                  const double *gentle_left, const double *gentle_right,
                  int gentle, double back_x, double back_y, double ds,
                  double fine_step, double max_offset, double max_slope,
-                 double smooth, int *choices)
+                 double smooth, int32_t *choices)
 {
     const double inf = 1e12;
     int pairs = k_count * k_count;
     double prev[pairs], next[pairs], edge[pairs];
-    double dist_prev[pairs], dist_next[pairs];
-    int back[station_count * pairs];
+    double dist_prev[pairs], dist_next[pairs], dist_span[pairs];
+    int *back = malloc((size_t)station_count * pairs * sizeof(*back));
+    if (back == NULL)
+        return NAN;
 
     for (int j = 0; j < station_count - 1; ++j) {
         int lo = (int)stations[j], hi = (int)stations[j + 1];
@@ -69,11 +72,15 @@ double detour_dp(int station_count, int k_count, int fine_count, int start,
                 int idx = start * k_count + kn;
                 prev[idx] = edge[idx] + curvature_cost(
                     back_x, back_y, x[start], y[start], cx[kn], cy[kn],
-                    ab, dist_next[idx], left[j], right[j], gentle,
+                    ab, dist_next[idx], hypot(cx[kn] - back_x, cy[kn] - back_y),
+                    left[j], right[j], gentle,
                     gentle_left[j], gentle_right[j]);
             }
         } else {
             const double *ax = x - k_count, *ay = y - k_count;
+            for (int kp = 0; kp < k_count; ++kp)
+                for (int kn = 0; kn < k_count; ++kn)
+                    dist_span[kp * k_count + kn] = hypot(cx[kn] - ax[kp], cy[kn] - ay[kp]);
             for (int k = 0; k < k_count; ++k) {
                 for (int kn = 0; kn < k_count; ++kn) {
                     int idx = k * k_count + kn;
@@ -83,7 +90,8 @@ double detour_dp(int station_count, int k_count, int fine_count, int start,
                         int pi = kp * k_count + k;
                         double cost = prev[pi] + curvature_cost(
                             ax[kp], ay[kp], x[k], y[k], cx[kn], cy[kn],
-                            dist_prev[pi], dist_next[idx], left[j], right[j],
+                            dist_prev[pi], dist_next[idx], dist_span[kp * k_count + kn],
+                            left[j], right[j],
                             gentle, gentle_left[j], gentle_right[j]);
                         if (cost < best) {
                             best = cost;
@@ -112,5 +120,6 @@ double detour_dp(int station_count, int k_count, int fine_count, int start,
         int idx = choices[j] * k_count + choices[j + 1];
         choices[j - 1] = back[j * pairs + idx];
     }
+    free(back);
     return prev[best_idx];
 }

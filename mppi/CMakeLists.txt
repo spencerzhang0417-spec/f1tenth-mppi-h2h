@@ -15,8 +15,16 @@ foreach(PACKAGE
 
 endforeach()
 
+# Native kernel for the opt-in curvature detour planner.
+add_library(mppi_detour SHARED src/detour_dp.c src/obstacle_grid.c)
+set_target_properties(mppi_detour PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+target_compile_options(mppi_detour PRIVATE -O3 -ffp-contract=off)
+target_link_libraries(mppi_detour PRIVATE m)
+install(TARGETS mppi_detour LIBRARY DESTINATION lib/${PROJECT_NAME})
+
 # Install Python modules
 ament_python_install_package(${PROJECT_NAME})
+install(FILES scripts/detour_native.py DESTINATION lib/${PROJECT_NAME})
 
 # Install Python executables
 install(PROGRAMS

@@ -518,7 +518,7 @@ def shift_warm_start(U, Sigma, n, cfg):
 
 
 def scan_to_grid(ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, blind_radius=0.8,
-                 min_valid=0.1, ahead=0.0):
+                 min_valid=0.1, ahead=0.0, native_grid=None):
     """
     Added: LaserScan -> local clearance grid around the car, axis-aligned in the map frame.
     Only cells the scan has actually seen as empty (between the laser and each return) count
@@ -563,10 +563,13 @@ def scan_to_grid(ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, blin
     # free space: one point per cell length along each beam, up to the return (the return's
     # own cell is set back to blocked below)
     t = np.arange(0.0, r_max, res, dtype=np.float32)                        # (S,)
-    along = t[None, :] < (r_free[:, None] - 0.25 * res)                     # (B, S)
-    bi, si = np.nonzero(along)
-    rr, cc = to_cells(t[si], bi)
-    free[rr, cc] = True
+    if native_grid is None:
+        along = t[None, :] < (r_free[:, None] - 0.25 * res)                # (B, S)
+        bi, si = np.nonzero(along)
+        rr, cc = to_cells(t[si], bi)
+        free[rr, cc] = True
+    else:
+        native_grid.clear_scan_beams(free, r_free, cos_b, sin_b, t, lx0, ly0, ox, oy, res)
     # around the car itself (the car body behind the laser and the laser's rear blind spot are
     # never scanned, but nothing else can be where the car is): free unless the scan hit it
     k = int(np.ceil(blind_radius / res))
@@ -578,11 +581,14 @@ def scan_to_grid(ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, blin
     # the returns themselves are blocked
     rr, cc = to_cells(ranges[hit], hit)
     free[rr, cc] = False
-    dist = distance_transform_edt(free) * res  # distance of every cell to the nearest blocked one
-    return (dist.astype(np.float32), np.float32(ox), np.float32(oy))
+    if native_grid is None:
+        dist = (distance_transform_edt(free) * res).astype(np.float32)
+    else:
+        dist = native_grid.distance_transform(~free, res)
+    return (dist, np.float32(ox), np.float32(oy))
 
 
-def strip_grid(obs, px, py, yaw, width, cfg):
+def strip_grid(obs, px, py, yaw, width, cfg, native_grid=None):
     """
     Added (experiment, grid_width): the grid as a strip of `width` m along the car's heading. Cells
     further to the side of the car are outside the grid: nothing there is an obstacle, and the
@@ -595,9 +601,14 @@ def strip_grid(obs, px, py, yaw, width, cfg):
     lat = -(float(ox) + ctr[None, :] - px) * np.sin(yaw) + (float(oy) + ctr[:, None] - py) * np.cos(yaw)
     inside = np.abs(lat) <= 0.5 * width
     blocked = (np.asarray(dist) <= 0.0) & inside
-    d = distance_transform_edt(~blocked) * cfg.OBS_RES if blocked.any() else np.full(dist.shape, 10.0)
+    if not blocked.any():
+        d = np.full(dist.shape, 10.0, dtype=np.float32)
+    elif native_grid is None:
+        d = (distance_transform_edt(~blocked) * cfg.OBS_RES).astype(np.float32)
+    else:
+        d = native_grid.distance_transform(blocked, cfg.OBS_RES)
     d[~inside] = 10.0
-    return (d.astype(np.float32), ox, oy)
+    return (d, ox, oy)
 
 
 def obstacle_speed_factor(ranges, angles, range_min, f_min=0.35,
@@ -623,7 +634,8 @@ def obstacle_speed_factor(ranges, angles, range_min, f_min=0.35,
     return min(f_front, f_side)
 
 
-def path_speed_factor(ranges, angles, lx, ly, yaw, path_xy, width, f_min=0.35, d_stop=0.3, d_free=3.0):
+def path_speed_factor(ranges, angles, lx, ly, yaw, path_xy, width, f_min=0.35,
+                      d_stop=0.3, d_free=3.0, native_grid=None):
     """
     Added (slow_on_path): the front part of obstacle_speed_factor along the planned path instead of in a
     cone ahead of the car. The closest return that lies within `width` m of the path (path_xy: (M, 2),
@@ -642,14 +654,20 @@ def path_speed_factor(ranges, angles, lx, ly, yaw, path_xy, width, f_min=0.35, d
     n0 = int(np.hypot(path_xy[j0, 0] - lx, path_xy[j0, 1] - ly) / 0.1) + 1
     pts = np.vstack([np.c_[np.linspace(lx, path_xy[j0, 0], n0, endpoint=False),
                            np.linspace(ly, path_xy[j0, 1], n0, endpoint=False)], path_xy[j0:, :2]])
-    d = np.hypot(qx[:, None] - pts[None, :, 0], qy[:, None] - pts[None, :, 1])           # (returns, path points)
-    j = np.argmin(d, axis=1)
-    ahead = np.r_[0.0, np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))][j]   # along it, from the laser
-    hit = (d[np.arange(len(j)), j] < width) & (j > 0)
-    if not hit.any():
-        return 1.0
-    return float(np.clip(f_min + (1.0 - f_min) * (float(np.min(ahead[hit])) - d_stop) / (d_free - d_stop), f_min, 1.0))
-
+    ahead = np.r_[0.0, np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))]
+    if native_grid is not None and np.isfinite(pts).all():
+        first = native_grid.first_path_hit(qx, qy, pts, width)
+        if first < 0:
+            return 1.0
+        distance = float(ahead[first])
+    else:
+        d = np.hypot(qx[:, None] - pts[None, :, 0], qy[:, None] - pts[None, :, 1])
+        j = np.argmin(d, axis=1)
+        hit = (d[np.arange(len(j)), j] < width) & (j > 0)
+        if not hit.any():
+            return 1.0
+        distance = float(np.min(ahead[j[hit]]))
+    return float(np.clip(f_min + (1.0 - f_min) * (distance - d_stop) / (d_free - d_stop), f_min, 1.0))
 
 def plan_lateral_offsets(path, obs, cfg, need, scan_view=None, start_offset=0.0,
                          max_offset=1.0, step=0.05, w_smooth=2.0, lead=0, hold_blind=False):
@@ -747,7 +765,7 @@ def _offset_costs(path, obs, cfg, need, offs, scan_view=None, lead=0, hold_blind
 def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slope=0.0,
                               kmax_left=1.0, kmax_right=1.0, max_offset=1.0, station=0.5, step=0.1,
                               max_slope=0.5, w_smooth=2.0, lead=0, hold_blind=False, prev=None, w_prev=0.0,
-                              ay=0.0, v=0.0, info=None, v_gentle=0.0):
+                              ay=0.0, v=0.0, info=None, v_gentle=0.0, native_dp=None, native_grid=None):
     """
     Added: plan_lateral_offsets with the car's turning limit. bags wobble_1103_1647 (99 s / 163 s): an
     obstacle on the apex of a hairpin the waypoints already drive at ~R 1.07 m (the car's limit ~1.05 m).
@@ -785,7 +803,10 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     ds = float(np.mean(np.hypot(np.diff(path[:, 0]), np.diff(path[:, 1])))) if M > 1 else 0.1
     fstep = 0.05
     offs_f = np.arange(-max_offset, max_offset + 1e-9, fstep)               # fine grid of the costs
-    node = _offset_costs(path, obs, cfg, need, offs_f, None, lead, hold_blind)
+    if native_grid is None:
+        node = _offset_costs(path, obs, cfg, need, offs_f, None, lead, hold_blind)
+    else:
+        node = native_grid.offset_costs(path, obs, cfg.OBS_RES, need, offs_f, lead, hold_blind)
     if prev is not None and w_prev > 0.0:
         has = np.isfinite(prev)
         node[has] += w_prev * np.abs(offs_f[None, :] - prev[has, None])
@@ -861,22 +882,27 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     o_back = offs[k0] - start_slope * L * ds
     bx0 = path[0, 0] - L * ds * tx + o_back * nx[0]
     by0 = path[0, 1] - L * ds * ty + o_back * ny[0]
-    J = np.full((K, K), INF)                                                   # J[k_prev, k_cur]
-    J[k0, :] = edge(0)[k0] + curv_cost(0, bx0, by0, SX[0, k0], SY[0, k0], SX[1], SY[1])
-    backs = []
-    for j in range(1, len(sta) - 1):
-        cc = curv_cost(j, SX[j - 1][:, None, None], SY[j - 1][:, None, None], SX[j][None, :, None],
-                       SY[j][None, :, None], SX[j + 1][None, None, :], SY[j + 1][None, None, :])
-        tot = J[:, :, None] + cc                                               # (kp, k, kn)
-        bp = np.argmin(tot, axis=0)                                            # (k, kn)
-        J = np.take_along_axis(tot, bp[None], axis=0)[0] + edge(j)
-        backs.append(bp)
-    kp, kc = np.unravel_index(int(np.argmin(J)), J.shape)
-    best = float(J[kp, kc])
-    ks = [kc, kp]
-    for bp in reversed(backs):
-        ks.append(int(bp[ks[-1], ks[-2]]))
-    ks = ks[::-1]                                                              # one per station
+    if native_dp is not None:
+        best, ks = native_dp(sta, offs, node, SX, SY, lim_l, lim_r, gen_l, gen_r,
+                             k_gentle > 0.0, k0, bx0, by0, ds, fstep,
+                             max_offset, max_slope, w_smooth)
+    else:
+        J = np.full((K, K), INF)                                                   # J[k_prev, k_cur]
+        J[k0, :] = edge(0)[k0] + curv_cost(0, bx0, by0, SX[0, k0], SY[0, k0], SX[1], SY[1])
+        backs = []
+        for j in range(1, len(sta) - 1):
+            cc = curv_cost(j, SX[j - 1][:, None, None], SY[j - 1][:, None, None], SX[j][None, :, None],
+                           SY[j][None, :, None], SX[j + 1][None, None, :], SY[j + 1][None, None, :])
+            tot = J[:, :, None] + cc                                               # (kp, k, kn)
+            bp = np.argmin(tot, axis=0)                                            # (k, kn)
+            J = np.take_along_axis(tot, bp[None], axis=0)[0] + edge(j)
+            backs.append(bp)
+        kp, kc = np.unravel_index(int(np.argmin(J)), J.shape)
+        best = float(J[kp, kc])
+        ks = [kc, kp]
+        for bp in reversed(backs):
+            ks.append(int(bp[ks[-1], ks[-2]]))
+        ks = ks[::-1]                                                              # one per station
     out = np.interp(np.arange(M), sta[:len(ks)], offs[ks])
     n = len(ks)
     px, py = SX[np.arange(n), ks], SY[np.arange(n), ks]
@@ -911,8 +937,9 @@ class MapObstacles:
     Map layout as nav_msgs/OccupancyGrid: cell (r, c) covers x >= ox + c*res, y >= oy + r*res.
     """
     def __init__(self, wall, res, ox, oy, wall_margin=0.15, decay=0.8, hit_thresh=1.5, mem_range=3.0,
-                 depth=0.3):
-        self.wall = np.asarray(wall, dtype=bool)             # wall or unknown
+                 depth=0.3, native_grid=None):
+        self.native_grid = native_grid
+        self.wall = np.ascontiguousarray(wall, dtype=bool)             # wall or unknown
         self.res, self.ox, self.oy = float(res), float(ox), float(oy)
         self.wall_dist = (distance_transform_edt(~self.wall) * self.res).astype(np.float32)
         self.mem = np.zeros(self.wall.shape, dtype=np.float32)
@@ -935,8 +962,11 @@ class MapObstacles:
     def update(self, ranges, angles, range_min, px, py, yaw, lidar_offset):
         """one scan, taken at pose (px, py, yaw)"""
         lx, ly = px + lidar_offset * np.cos(yaw), py + lidar_offset * np.sin(yaw)
-        valid = np.isfinite(ranges) & (ranges > max(range_min, 0.1))
         self.mem *= self.decay
+        if self.native_grid is not None:
+            self.native_grid.update_memory(self, ranges, angles, range_min, lx, ly, yaw)
+            return
+        valid = np.isfinite(ranges) & (ranges > max(range_min, 0.1))
         # clear what the beams passed through (every 2nd beam, 0.1 m steps, stop 0.15 m before the return)
         b = np.arange(0, len(ranges), 2)
         reach = np.where(valid[b], np.minimum(ranges[b], self.mem_range + 0.5), 0.0)
@@ -961,31 +991,38 @@ class MapObstacles:
         ctr = (np.arange(n) + 0.5) * res
         r = np.floor((gy + ctr - self.oy) / self.res).astype(np.int32)        # map row of each grid row
         c = np.floor((gx + ctr - self.ox) / self.res).astype(np.int32)        # map column of each grid column
-        ok_r = (r >= 0) & (r < self.wall.shape[0])
-        ok_c = (c >= 0) & (c < self.wall.shape[1])
-        rows = np.clip(r, 0, self.wall.shape[0] - 1)[:, None]
-        cols = np.clip(c, 0, self.wall.shape[1] - 1)[None, :]
-        blocked = self.wall[rows, cols] | (self.mem[rows, cols] >= self.hit_thresh)
-        blocked |= ~(ok_r[:, None] & ok_c[None, :])                           # off the map
-        if len(ranges):
-            lx, ly = px + lidar_offset * np.cos(yaw), py + lidar_offset * np.sin(yaw)
-            hit = np.isfinite(ranges) & (ranges > max(range_min, 0.1)) & (ranges < 1.45 * half + abs(ahead))
-            rh, ah = ranges[hit], angles[hit]
-            wx, wy = lx + rh * np.cos(yaw + ah), ly + rh * np.sin(yaw + ah)
-            mr, mc, mok = self._cells(wx, wy)
-            on_wall = np.zeros(len(rh), dtype=bool)
-            on_wall[mok] = self.wall_dist[mr[mok], mc[mok]] <= self.wall_margin
-            # every return blocks its cell; returns off the map walls also the `depth` behind them
-            t = np.arange(0.0, self.depth + 1e-9, res)
-            ext = np.where(on_wall[:, None], 0.0, t[None, :])                 # (B, S)
-            ex = lx + (rh[:, None] + ext) * np.cos(yaw + ah)[:, None]
-            ey = ly + (rh[:, None] + ext) * np.sin(yaw + ah)[:, None]
-            gc = np.floor((ex - gx) / res).astype(np.int32)
-            gr = np.floor((ey - gy) / res).astype(np.int32)
-            k = (gr >= 0) & (gr < n) & (gc >= 0) & (gc < n)
-            blocked[gr[k], gc[k]] = True
-        dist = distance_transform_edt(~blocked) * res
-        return (dist.astype(np.float32), np.float32(gx), np.float32(gy))
+        if self.native_grid is not None:
+            blocked = self.native_grid.rasterize(self, r, c, ranges, angles, range_min,
+                                                 px, py, yaw, lidar_offset, res, gx, gy, ahead)
+        else:
+            ok_r = (r >= 0) & (r < self.wall.shape[0])
+            ok_c = (c >= 0) & (c < self.wall.shape[1])
+            rows = np.clip(r, 0, self.wall.shape[0] - 1)[:, None]
+            cols = np.clip(c, 0, self.wall.shape[1] - 1)[None, :]
+            blocked = self.wall[rows, cols] | (self.mem[rows, cols] >= self.hit_thresh)
+            blocked |= ~(ok_r[:, None] & ok_c[None, :])                           # off the map
+            if len(ranges):
+                lx, ly = px + lidar_offset * np.cos(yaw), py + lidar_offset * np.sin(yaw)
+                hit = np.isfinite(ranges) & (ranges > max(range_min, 0.1)) & (ranges < 1.45 * half + abs(ahead))
+                rh, ah = ranges[hit], angles[hit]
+                wx, wy = lx + rh * np.cos(yaw + ah), ly + rh * np.sin(yaw + ah)
+                mr, mc, mok = self._cells(wx, wy)
+                on_wall = np.zeros(len(rh), dtype=bool)
+                on_wall[mok] = self.wall_dist[mr[mok], mc[mok]] <= self.wall_margin
+                # every return blocks its cell; returns off the map walls also the `depth` behind them
+                t = np.arange(0.0, self.depth + 1e-9, res)
+                ext = np.where(on_wall[:, None], 0.0, t[None, :])                 # (B, S)
+                ex = lx + (rh[:, None] + ext) * np.cos(yaw + ah)[:, None]
+                ey = ly + (rh[:, None] + ext) * np.sin(yaw + ah)[:, None]
+                gc = np.floor((ex - gx) / res).astype(np.int32)
+                gr = np.floor((ey - gy) / res).astype(np.int32)
+                k = (gr >= 0) & (gr < n) & (gc >= 0) & (gc < n)
+                blocked[gr[k], gc[k]] = True
+        if self.native_grid is not None:
+            dist = self.native_grid.distance_transform(blocked, res)
+        else:
+            dist = (distance_transform_edt(~blocked) * res).astype(np.float32)
+        return (dist, np.float32(gx), np.float32(gy))
 
 
 def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev_bend=None):
@@ -1034,7 +1071,8 @@ def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev
         station=opts.get('station', 0.5), lead=lead, hold_blind=opts['hold_blind'], prev=prev,
         w_prev=opts.get('consistency', 0.0), ay=opts.get('ay', 0.0), v=v, info=opts.get('info'),
         # added (bend_gentle): the waypoints' speed where the car is (the fastest of the next 2 m)
-        v_gentle=float(np.max(path[:max(int(2.0 / ds), 1), 3])) if opts.get('gentle', False) else 0.0)
+        v_gentle=float(np.max(path[:max(int(2.0 / ds), 1), 3])) if opts.get('gentle', False) else 0.0,
+        native_dp=opts.get('native_dp'), native_grid=opts.get('native_grid'))
     return path, o_path, i0, ok
 
 
@@ -1053,7 +1091,7 @@ def bend_reference(ref, path, o_path):
 
 
 def narrow_gap_ahead(path, o_path, obs, cfg, clearance, start=0.3, max_offset=1.0, step=0.1, blind=0.1,
-                     map_clear=None):
+                     map_clear=None, native_grid=None):
     """
     Added: distance [m] along path to the first point of the planned (bent) path whose clearance in
     the grid is below `clearance`, or None. Only the part of the path the grid can judge counts: the
@@ -1081,10 +1119,14 @@ def narrow_gap_ahead(path, o_path, obs, cfg, clearance, start=0.3, max_offset=1.
         out[inside] = dist[r[inside], c[inside]]
         return out
 
-    clr = lookup(path[:, 0] + o_path * nx, path[:, 1] + o_path * ny)
     offs = np.arange(-max_offset, max_offset + 1e-9, step)
-    best = np.nanmax(lookup(path[:, 0:1] + offs[None, :] * nx[:, None], path[:, 1:2] + offs[None, :] * ny[:, None]),
-                     axis=1, initial=-1.0)
+    if native_grid is None:
+        clr = lookup(path[:, 0] + o_path * nx, path[:, 1] + o_path * ny)
+        best = np.nanmax(lookup(path[:, 0:1] + offs[None, :] * nx[:, None],
+                                path[:, 1:2] + offs[None, :] * ny[:, None]),
+                         axis=1, initial=-1.0)
+    else:
+        clr, best = native_grid.narrow_clearance(path, o_path, offs, obs, cfg.OBS_RES, nx, ny)
     judged = (best >= blind) & np.isfinite(clr)
     stop = int(np.argmin(judged)) if not judged.all() else M     # first point the grid cannot judge
     s = np.arange(M) * ds
@@ -1571,6 +1613,17 @@ class MPPI(Node):
         self.declare_parameter('bend_hold_blind', False)
         # added: detour planner that knows the car's turning limit (plan_lateral_offsets_curv); False = original
         self.declare_parameter('bend_curvature', False)
+        self.declare_parameter('native_detour', False)
+        self.native_detour_dp = None
+        self.native_grid = None
+        if self.get_parameter('native_detour').value:
+            from detour_native import NativeGrid, load_detour_dp
+            from ament_index_python.packages import get_package_prefix
+
+            library = os.path.join(get_package_prefix('mppi'), 'lib', 'mppi', 'libmppi_detour.so')
+            self.native_detour_dp = load_detour_dp(library)
+            self.native_grid = NativeGrid(library)
+            self.get_logger().info('Curvature detour backend: C')
         self.declare_parameter('bend_curv_scale', 1.0)     # x tan(steering limit) / wheelbase per side
         self.declare_parameter('bend_station', 0.5)        # [m] between the planned offsets
         self.declare_parameter('bend_consistency', 0.0)    # weight on |offset - last plan|: no side flipping
@@ -2047,7 +2100,7 @@ class MPPI(Node):
                         yaw, path_xy, float(self.get_parameter('slow_path_width').value),
                         f_min=float(self.get_parameter('slow_min_factor').value),
                         d_stop=float(self.get_parameter('slow_front_stop').value),
-                        d_free=float(self.get_parameter('slow_front_free').value)))
+                        d_free=float(self.get_parameter('slow_front_free').value), native_grid=self.native_grid))
         f_obs = f_slow   # for the h2h log: the part from returns near the car
         if scan is not None and not self.bend_ok and self.get_parameter('bend_fail_slow').value:
             # added: the last detour plan found no free, drivable line -> slow down early
@@ -2133,9 +2186,10 @@ class MPPI(Node):
                 )
             else:
                 obs = scan_to_grid(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
-                                   ahead=self.grid_ahead_at(v, 'grid_ahead'))
+                                   ahead=self.grid_ahead_at(v, 'grid_ahead'), native_grid=self.native_grid)
             if float(self.get_parameter('grid_width').value) > 0.0:
-                obs = strip_grid(obs, p.x, p.y, yaw, float(self.get_parameter('grid_width').value), cfg)
+                obs = strip_grid(obs, p.x, p.y, yaw, float(self.get_parameter('grid_width').value),
+                                 cfg, native_grid=self.native_grid)
             tb = time.perf_counter()
             if self.get_parameter('shift_ref').value:
                 wps_saved, self.waypoints = self.waypoints, wps  # detours are planned around the line in use
@@ -2346,7 +2400,8 @@ class MPPI(Node):
                     hold_blind=bool(gp('bend_hold_blind')), curvature=bool(gp('bend_curvature')),
                     curv_scale=float(gp('bend_curv_scale')), station=float(gp('bend_station')),
                     consistency=float(gp('bend_consistency')), map_prior=self.map_obs is not None,
-                    ay=float(gp('bend_ay')), gentle=bool(gp('bend_gentle')), info={})
+                    ay=float(gp('bend_ay')), gentle=bool(gp('bend_gentle')), info={},
+                    native_dp=self.native_detour_dp, native_grid=self.native_grid)
         path, o_path, i0, self.bend_ok = detour_offsets(self.waypoints, px, py, yaw, v, obs,
                                                         (scan[0], scan[1]), self.lidar_offset, cfg, opts,
                                                         self.prev_bend)
@@ -2356,7 +2411,8 @@ class MPPI(Node):
         frame = self.h2h_frame
         map_clear = frame.clearance if (frame is not None and frame.wall_dist is not None
                                         and gp('slow_ignore_walls')) else None
-        self.narrow_d = narrow_gap_ahead(path, o_path, obs, cfg, clearance, map_clear=map_clear)[0] \
+        self.narrow_d = narrow_gap_ahead(path, o_path, obs, cfg, clearance, map_clear=map_clear,
+                                         native_grid=self.native_grid)[0] \
             if clearance > 0.0 else None
         out = bend_reference(ref, path, o_path)
         self.last_bent_path = np.c_[path[:, 0] - o_path * np.sin(path[:, 2]),
@@ -2496,8 +2552,10 @@ class MPPI(Node):
             shift = (0.0, 0.0)
         else:
             shift = (px - self.h2h_scan_pose[0], py - self.h2h_scan_pose[1])
-        masked = h2h_lib.OpponentTracker.mask_scan(ranges, angles, lx, ly, yaw, moving, shift=shift,
-                                                   wall=frame.clearance if frame.wall_dist is not None else None)
+        cast_wall = partial(self.native_grid.wall_behind, frame) if self.native_grid is not None else None
+        masked = h2h_lib.OpponentTracker.mask_scan(
+            ranges, angles, lx, ly, yaw, moving, shift=shift,
+            wall=frame.clearance if frame.wall_dist is not None else None, cast_wall=cast_wall)
         # the plan starts `lat` s after the pose (latency compensation): so do the predictions
         # (tried and removed: phantom copies beside a followed car, to make it "as wide as the track".
         # In a hairpin they sit across the U next to the ego's own path, and a cost per step spent
@@ -2747,7 +2805,8 @@ class MPPI(Node):
         gp = lambda k: float(self.get_parameter(k).value)
         self.map_obs = MapObstacles.from_occupancy_grid(msg, depth=gp('obstacle_depth'),
                                                         decay=gp('obstacle_decay'),
-                                                        mem_range=gp('obstacle_range'))
+                                                        mem_range=gp('obstacle_range'),
+                                                        native_grid=self.native_grid)
         self.get_logger().info(f'map prior: {msg.info.width} x {msg.info.height} cells at '
                                f'{msg.info.resolution} m, {int(self.map_obs.wall.sum())} wall/unknown')
 

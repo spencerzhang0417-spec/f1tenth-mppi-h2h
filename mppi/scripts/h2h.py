@@ -260,7 +260,8 @@ class OpponentTracker:
         return [tr for tr in self.tracks if tr.hits >= self.confirm_hits]
 
     @staticmethod
-    def mask_scan(ranges, angles, lx, ly, yaw, tracks, radius=0.5, shift=(0.0, 0.0), wall=None):
+    def mask_scan(ranges, angles, lx, ly, yaw, tracks, radius=0.5, shift=(0.0, 0.0),
+                  wall=None, cast_wall=None):
         """the scan without the returns of the given tracks: beams that end within `radius` of a
         track get the range of the wall behind the car, so the static obstacle code does not see
         moving cars. Geometric, not by beam index: the scan given here may be newer than the one
@@ -290,10 +291,14 @@ class OpponentTracker:
         if wall is not None:
             t = np.arange(0.2, 12.0, 0.05)
             a = yaw + np.asarray(angles)[mask]
-            hit = wall(lx + t[None, :] * np.cos(a)[:, None], ly + t[None, :] * np.sin(a)[:, None]) <= 0.03
-            # (not nearer than the car itself: a beam that grazes a wall on its way to the car)
-            hit &= t[None, :] >= np.asarray(ranges, dtype=float)[mask][:, None]
-            cast = np.where(hit.any(axis=1), t[np.argmax(hit, axis=1)], np.inf)
+            returns = np.asarray(ranges, dtype=float)[mask]
+            if cast_wall is None:
+                hit = wall(lx + t[None, :] * np.cos(a)[:, None], ly + t[None, :] * np.sin(a)[:, None]) <= 0.03
+                # (not nearer than the car itself: a beam that grazes a wall on its way to the car)
+                hit &= t[None, :] >= returns[:, None]
+                cast = np.where(hit.any(axis=1), t[np.argmax(hit, axis=1)], np.inf)
+            else:
+                cast = cast_wall(lx, ly, a, returns, t)
             out[mask] = np.where(np.isfinite(cast), cast, out[mask])
         return out
 

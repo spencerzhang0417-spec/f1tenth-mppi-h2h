@@ -5,9 +5,10 @@ Run with Python, NumPy, SciPy and a C compiler. No ROS, JAX or live topics.
 """
 import argparse
 import ast
-import ctypes
+from functools import partial
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -19,58 +20,30 @@ from scipy.ndimage import distance_transform_edt
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
 SOURCE = ROOT / "mppi/scripts/mppi_node.py"
+sys.path.insert(0, str(ROOT / "mppi/scripts"))
+from detour_native import load_detour_dp
 
 
 def compile_native(directory):
     library = Path(directory) / "detour.so"
     subprocess.run(
         ["cc", "-O3", "-std=c99", "-ffp-contract=off", "-Wall", "-Wextra",
-         "-shared", "-fPIC", str(SCRIPTS / "benchmark_detour.c"), "-lm", "-o", str(library)],
+         "-shared", "-fPIC", str(ROOT / "mppi/src/detour_dp.c"), str(ROOT / "mppi/src/obstacle_grid.c"), "-lm", "-o", str(library)],
         check=True,
     )
-    kernel = ctypes.CDLL(str(library)).detour_dp
-    f64 = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
-    i64 = np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")
-    i32 = np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")
-    kernel.argtypes = (
-        [ctypes.c_int] * 4 + [i64] + [f64] * 8 + [ctypes.c_int]
-        + [ctypes.c_double] * 7 + [i32]
-    )
-    kernel.restype = ctypes.c_double
-
-    def run(sta, offs, node, sx, sy, left, right, gen_l, gen_r, gentle,
-            k0, bx0, by0, ds, fstep, max_offset, max_slope, w_smooth):
-        choices = np.empty(len(sta), dtype=np.int32)
-        arrays = [np.ascontiguousarray(a, dtype=np.float64)
-                  for a in (offs, node, sx, sy, left, right, gen_l, gen_r)]
-        best = kernel(len(sta), len(offs), node.shape[1], k0,
-                      np.ascontiguousarray(sta, dtype=np.int64), *arrays,
-                      gentle, bx0, by0, ds, fstep, max_offset, max_slope, w_smooth,
-                      choices)
-        return best, choices
-
-    return run
+    return library
 
 
-def load_planners(native_dp):
+def load_planner():
     source = SOURCE.read_text()
     tree = ast.parse(source)
-    nodes = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    offset_costs = ast.get_source_segment(source, nodes["_offset_costs"])
-    planner = ast.get_source_segment(source, nodes["plan_lateral_offsets_curv"])
-    start = planner.index("    J = np.full((K, K), INF)")
-    finish = planner.index("    out = np.interp", start)
-    native = planner[:start] + (
-        "    best, ks = native_dp(sta, offs, node, SX, SY, lim_l, lim_r, gen_l, gen_r,\n"
-        "                         k_gentle > 0.0, k0, bx0, by0, ds, fstep,\n"
-        "                         max_offset, max_slope, w_smooth)\n"
-    ) + planner[finish:]
-    namespace = {"np": np, "native_dp": native_dp}
-    exec(compile(offset_costs + "\n\n" + planner, str(SOURCE), "exec"), namespace)
-    baseline = namespace["plan_lateral_offsets_curv"]
-    exec(compile(native, str(SOURCE), "exec"), namespace)
-    return baseline, namespace["plan_lateral_offsets_curv"]
-
+    names = {"_offset_costs", "plan_lateral_offsets_curv"}
+    namespace = {"np": np}
+    # Load the real planning functions without importing ROS or JAX.
+    functions = [node for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names]
+    exec(compile(ast.Module(body=functions, type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace["plan_lateral_offsets_curv"]
 
 def fixtures():
     # The distance grids here are deterministic fixtures, already built before timing.
@@ -122,8 +95,9 @@ def main():
     if args.iterations < 1:
         parser.error("--iterations must be positive")
     cfg = SimpleNamespace(OBS_RES=0.05)
+    planner = load_planner()
     with tempfile.TemporaryDirectory(prefix="mppi-detour-") as directory:
-        planners = load_planners(compile_native(directory))
+        planners = planner, partial(planner, native_dp=load_detour_dp(compile_native(directory)))
         print("Case                          NumPy P50/P95 ms   C-backed P50/P95 ms   P50 speedup")
         for name, path, obs, options in fixtures():
             diagnostics = [{}, {}]
