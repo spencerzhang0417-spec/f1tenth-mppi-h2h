@@ -123,6 +123,17 @@ class MPPIConfig:
     OPP_HARD: float = 200.0    # cost per step in collision
     OPP_SOFT: float = 200.0    # weight on (OPP_MARGIN - d)^2
     EGO_CENTER: float = 0.165  # [m] the ego's body center ahead of its pose point
+    # added: a cost on steering beyond the tyres. The model's lateral acceleration saturates at UNDERSTEER_AY: at
+    # 5 m/s every steering angle above ~0.12 rad gives the same yaw rate (60 deg/s), so more steering costs the
+    # plan nothing. The car does not saturate like that when the steering goes back and forth: bags of
+    # 2026-12-05, main straight above 4.5 m/s, yaw rate 140 ms after the command: as the model up to 0.12 rad,
+    # then 1.2 x (0.14 rad), 1.4 x (0.18), 1.65 x (0.22), 1.9 x (0.30). The passes that wobbled had the command
+    # above 0.12 rad 51-66 % of the time, the calm ones 11-21 %.
+    # cost = STEER_SAT_PENALTY * max(|a_lin| - STEER_SAT_AY, 0)^2 per step, a_lin = v x the model's yaw rate
+    # WITHOUT the saturation [m/s^2]. 6.5 is where the saturated value is 4.5, the grip measured in steady
+    # circles (4.5-4.9). 0 = off (the cost as it was)
+    STEER_SAT_PENALTY: float = 0.0
+    STEER_SAT_AY: float = 6.5
 
 
 def yaw_rate(v, delta, cfg, xp=jnp):
@@ -257,6 +268,13 @@ def cost(X, U, ref, cfg):
     # input difference cost, from t = 1
     dU = U[1:] - U[:-1]
     c = c.at[1:].add(jnp.sum(Rd * dU ** 2, axis=1))
+
+    # added (STEER_SAT_PENALTY): steering the model's tyres cannot turn into yaw rate
+    if cfg.STEER_SAT_PENALTY > 0.0:
+        v_u, d_u = X[:-1, 3], U[:, 1]
+        gain = jnp.where(d_u > 0.0, cfg.YAW_GAIN_LEFT, cfg.YAW_GAIN_RIGHT)
+        a_lin = gain * v_u * v_u * jnp.tan(d_u) / (cfg.WB + cfg.UNDERSTEER_K * v_u * v_u)
+        c = c + cfg.STEER_SAT_PENALTY * jnp.maximum(jnp.abs(a_lin) - cfg.STEER_SAT_AY, 0.0) ** 2
 
     # extra penalty: speed outside [MIN_SPEED, MAX_SPEED]
     v = X[1:, 3]
@@ -717,7 +735,7 @@ def _offset_costs(path, obs, cfg, need, offs, scan_view=None, lead=0, hold_blind
 def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slope=0.0,
                               kmax_left=1.0, kmax_right=1.0, max_offset=1.0, station=0.5, step=0.1,
                               max_slope=0.5, w_smooth=2.0, lead=0, hold_blind=False, prev=None, w_prev=0.0,
-                              ay=0.0, v=0.0, info=None, v_gentle=0.0):
+                              ay=0.0, v=0.0, info=None, v_gentle=0.0, station_auto=False):
     """
     Added: plan_lateral_offsets with the car's turning limit. bags wobble_1103_1647 (99 s / 163 s): an
     obstacle on the apex of a hairpin the waypoints already drive at ~R 1.07 m (the car's limit ~1.05 m).
@@ -749,6 +767,15 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
     gentler passes, as before, but not to come back onto the line early. Same case: 5 m/s, back on the
     line over 3-4 m instead of 1.5-2 m. A weight on |offset| does not do this: x 0.2 gives the same
     plans, x 0.02 plans that never come back.
+    station_auto (added): the rule for the tyres' limit below, for the steering limit as well. The stations
+    are spread until the gentlest curve the grid can draw (one offset step over three stations, step /
+    station^2 = 0.40 1/m at 0.5 m) is one the limit allows. With the understeer model the limit shrinks with
+    speed (0.59 1/m at 3 m/s, 0.34 at 4, 0.22 at 5, 0.15 at 6): above ~3.7 m/s every plan that is not
+    straight on the grid broke it, also the one that only brings a car that is 0.15 m off the line and 8 deg
+    off its heading back. Replay of bag run_1205_163113 (scripts/replay_bend.py), straight at > 4.5 m/s: 88
+    of 185 plans not free, 99 % of them on a curve and 83 % on the curve at the car; with stations 0.85 m
+    apart 29, and in the 59 that became free the not-free plan was 0.20 m (median) from the free one 1-5 m
+    ahead. Below ~3.7 m/s the stations stay as they are.
     :return: offsets (M,), True if no point is blocked and every curve is drivable
     """
     M = len(path)
@@ -771,6 +798,9 @@ def plan_lateral_offsets_curv(path, obs, cfg, need, start_offset=0.0, start_slop
         # one offset step between three stations in a row is a curvature of step / station^2: the
         # stations must be far enough apart for the gentlest curve to be one the limit allows
         station = max(station, float(np.sqrt(step / k_grip)))
+    if station_auto:
+        # (after the tyres' limit: with it in force the limits are the smaller of the two)
+        station = max(station, float(np.sqrt(step / max(min(kmax_left, kmax_right), 1e-3))))
     k_gentle = 0.0
     if ay > 0.0 and v_gentle > max(v, 1.0):
         k_gentle = ay / v_gentle ** 2
@@ -1003,6 +1033,7 @@ def detour_offsets(wps, px, py, yaw, v, obs, scan, lidar_offset, cfg, opts, prev
         kmax_right=scale * -float(yaw_rate(v_k, cfg.MIN_STEER, cfg, np)) / v_k,
         station=opts.get('station', 0.5), lead=lead, hold_blind=opts['hold_blind'], prev=prev,
         w_prev=opts.get('consistency', 0.0), ay=opts.get('ay', 0.0), v=v, info=opts.get('info'),
+        station_auto=opts.get('station_auto', False),
         # added (bend_gentle): the waypoints' speed where the car is (the fastest of the next 2 m)
         v_gentle=float(np.max(path[:max(int(2.0 / ds), 1), 3])) if opts.get('gentle', False) else 0.0)
     return path, o_path, i0, ok
@@ -1121,8 +1152,33 @@ def detect_columns(path):
     return 0, 1, (3 if data.shape[1] >= 4 else None)
 
 
+def parse_a_lat_zones(text):
+    """added: 'S0-S1:A_LAT[,S0-S1:A_LAT...]' -> [(s0, s1, a_lat), ...] ([m] along the waypoints; S1 < S0 = over the
+    start line)"""
+    zones = []
+    for part in str(text or '').replace(' ', '').split(','):
+        if part:
+            span, val = part.split(':')
+            s0, s1 = span.split('-')
+            zones.append((float(s0), float(s1), float(val)))
+    return zones
+
+
+def zone_limits(n, length, a_lat, v_min, zones):
+    """added: the cornering limit and the lowest speed per waypoint. In a zone (s0, s1, a) the limit is a and
+    the lowest speed is v_min x sqrt(a / a_lat): the corner speeds of the zone are that fraction of what they
+    are with a_lat, the tightest corner included (v_min alone would hold it at the speed it had)"""
+    a_arr, lo = np.full(n, float(a_lat)), np.full(n, float(v_min))
+    s_pts = np.arange(n) * (length / n)
+    for s0, s1, a in zones:
+        inz = ((s_pts - s0) % length) <= ((s1 - s0) % length)
+        a_arr[inz] = a
+        lo[inz] = v_min * np.sqrt(min(a / a_lat, 1.0))
+    return a_arr, lo
+
+
 def load_waypoints(path, x_col=0, y_col=1, v_col=None, ccw=None,
-                   v_min=1.5, v_max=6.0, a_lat=3.0, a_lon=3.0, ds=WAYPOINT_SPACING, **_):
+                   v_min=1.5, v_max=6.0, a_lat=3.0, a_lon=3.0, ds=WAYPOINT_SPACING, a_lat_zones=(), **_):
     """
     Load a closed track, resample it uniformly, fix its direction and give it yaw and speed.
     :return: (N, 4) array of [x, y, yaw, v]
@@ -1167,8 +1223,10 @@ def load_waypoints(path, x_col=0, y_col=1, v_col=None, ccw=None,
         win = max(1, int(1.0 / ds_real))  # ~1 m circular moving average
         kappa = np.convolve(np.r_[kappa[-win:], kappa, kappa[:win]],
                             np.ones(2 * win + 1) / (2 * win + 1), mode='same')[win:-win]
-        v = np.sqrt(a_lat / np.maximum(np.abs(kappa), 1e-3))
-        v = np.clip(v, v_min, v_max)
+        # (added: a_lat_zones, stretches with their own cornering limit; none = as before)
+        a_arr, v_lo = zone_limits(len(kappa), s[-1], a_lat, v_min, a_lat_zones)
+        v = np.sqrt(a_arr / np.maximum(np.abs(kappa), 1e-3))
+        v = np.clip(v, v_lo, v_max)
         N = len(v)
         for _ in range(2):  # twice around the loop so the limits wrap
             for i in range(1, 2 * N):  # forward: acceleration limit
@@ -1177,7 +1235,7 @@ def load_waypoints(path, x_col=0, y_col=1, v_col=None, ccw=None,
             for i in range(2 * N - 2, -1, -1):  # backward: braking limit
                 j, k = i % N, (i + 1) % N
                 v[j] = min(v[j], np.sqrt(v[k] ** 2 + 2 * a_lon * ds_real))
-        v = np.clip(v, v_min, v_max)
+        v = np.clip(v, v_lo, v_max)
     return np.column_stack([x, y, yaw, v])
 
 
@@ -1226,6 +1284,9 @@ class MPPI(Node):
         self.declare_parameter('dt', float(MPPIConfig.DT))
         self.declare_parameter('obs_cells', int(MPPIConfig.OBS_CELLS))
         self.declare_parameter('visualize', False)  # rollouts in RViz: debugging / sim video only
+        # with visualize: how many sampled rollouts to draw (0 = none: only the reference, the plan
+        # and the detour; 50 rollouts at every step made Foxglove lag on the car, 2026-12-05)
+        self.declare_parameter('visualize_samples', 0)
         # latency compensation: predict the state forward by the control delay before planning.
         # -1.0 = automatic (measured time of one control step), 0.0 = off, > 0 = fixed delay [s]
         self.declare_parameter('latency_comp', -1.0)
@@ -1261,6 +1322,10 @@ class MPPI(Node):
         self.declare_parameter('lambda', float(MPPIConfig.LAMBDA))
         self.declare_parameter('ess_target', float(MPPIConfig.ESS_TARGET))  # > 0: adaptive lambda
         self.declare_parameter('u_std', list(MPPIConfig.U_STD))
+        # added: a cost on steering beyond what the model's tyres turn into yaw rate (MPPIConfig.STEER_SAT_PENALTY).
+        # 0 = off. NOT driven on the car; scripts/closed_loop_bench.py is where it was tried
+        self.declare_parameter('steer_sat_penalty', 0.0)
+        self.declare_parameter('steer_sat_ay', float(MPPIConfig.STEER_SAT_AY))
         # added: waypoint direction. 'auto' = the track table (levine -> counter-clockwise, the
         # graded direction), 'keep' = as recorded in the csv, 'ccw' / 'cw' = force
         self.declare_parameter('waypoint_direction', 'auto')
@@ -1271,6 +1336,12 @@ class MPPI(Node):
         for k in ('v_min', 'v_max', 'a_lat', 'a_lon'):
             self.declare_parameter(k, float(opts[k]))
             opts[k] = float(self.get_parameter(k).value)
+        # added: stretches of the lap with their own cornering limit, 'S0-S1:A_LAT,...' [m along the waypoints,
+        # m/s^2] ('' = none). The three corners before the last hairpin of final_track (s 52-61, R 0.84-1.02 m,
+        # the car's steering limit): with a_lat 3.7 the rest of the lap is fast and the car runs wide there.
+        # In a zone the lowest speed goes down with it (zone_limits)
+        self.declare_parameter('a_lat_zones', '')
+        opts['a_lat_zones'] = parse_a_lat_zones(self.get_parameter('a_lat_zones').value)
 
         # ---- waypoints ----
         wp_dir = os.path.join(get_package_share_directory('mppi'), 'waypoints')
@@ -1283,6 +1354,14 @@ class MPPI(Node):
             wp_path = os.path.join(wp_dir, opts['fallback'])
         x_col, y_col, v_col = detect_columns(wp_path)
         self.waypoints = load_waypoints(wp_path, x_col, y_col, v_col, **opts)
+        # per waypoint, for the lines of a line set (index-aligned with these waypoints)
+        self.a_lat_wp, self.v_min_wp = zone_limits(
+            len(self.waypoints), len(self.waypoints) * WAYPOINT_SPACING, opts['a_lat'], opts['v_min'], opts['a_lat_zones'])
+        if opts['a_lat_zones']:
+            self.get_logger().info('a_lat zones: ' + ', '.join(
+                f's {z0:.1f}-{z1:.1f} m a_lat {az:.2f} (lowest speed {opts["v_min"] * np.sqrt(min(az / opts["a_lat"], 1.0)):.2f} m/s)'
+                for z0, z1, az in opts['a_lat_zones'])
+                + f'; elsewhere a_lat {opts["a_lat"]:.2f}; speeds now {self.waypoints[:, 3].min():.2f}-{self.waypoints[:, 3].max():.2f} m/s')
         # added: drive another line of a line set (scripts/make_apex_lines.py) instead of the
         # raceline itself, e.g. the defender's early-apex line, in all corners or in some. For
         # opponents in the simulator: a car that covers the inside of exactly the corner under test.
@@ -1446,7 +1525,9 @@ class MPPI(Node):
                          Rd=tuple(float(q) for q in self.get_parameter('Rd').value),
                          LAMBDA=float(self.get_parameter('lambda').value),
                          ESS_TARGET=float(self.get_parameter('ess_target').value),
-                         U_STD=tuple(float(q) for q in self.get_parameter('u_std').value))
+                         U_STD=tuple(float(q) for q in self.get_parameter('u_std').value),
+                         STEER_SAT_PENALTY=max(float(self.get_parameter('steer_sat_penalty').value), 0.0),
+                         STEER_SAT_AY=float(self.get_parameter('steer_sat_ay').value))
         if any(getattr(self.config, k) != val for k, val in overrides.items()):
             self.config = dataclasses.replace(self.config, **overrides)
             self.U = jnp.zeros((self.config.H, self.config.NU))
@@ -1473,6 +1554,7 @@ class MPPI(Node):
         self.Sigma = _prior_sigma(self.config)
         self.last_t = None    # time [s] of the odom message U was last aligned to
         self.last_xy = None
+        self.last_pose_t, self.last_v = None, 0.0   # stamp and speed of the pose before (the pose-jump test)
         self.cold = True
         self.comp_time = 0.0         # EMA of the time one control step takes [s]
         self.last_cmd = (0.0, 0.0)   # last published (acceleration, steering)
@@ -1526,6 +1608,9 @@ class MPPI(Node):
         self.declare_parameter('bend_curvature', False)
         self.declare_parameter('bend_curv_scale', 1.0)     # x tan(steering limit) / wheelbase per side
         self.declare_parameter('bend_station', 0.5)        # [m] between the planned offsets
+        # added: stations further apart where the car's turning limit at its speed is gentler than the
+        # grid can draw (plan_lateral_offsets_curv station_auto). False = as before. NOT driven on the car
+        self.declare_parameter('bend_station_auto', False)
         self.declare_parameter('bend_consistency', 0.0)    # weight on |offset - last plan|: no side flipping
         # reference speed x slow_min_factor while the detour planner finds no free, drivable line
         self.declare_parameter('bend_fail_slow', False)
@@ -1576,6 +1661,10 @@ class MPPI(Node):
         self.declare_parameter('obstacle_depth', 0.3)      # [m] assumed depth behind each obstacle return
         self.declare_parameter('obstacle_decay', 0.8)      # memory hits x this per scan
         self.declare_parameter('obstacle_range', 3.0)      # [m] only returns closer than this are remembered
+        # added: [m] a return this close to a wall of the map is that wall (it blocks its own cell: no depth
+        # behind it, not remembered). Was fixed at 0.15. The track's hoses move 0.3-0.4 m between the map and
+        # the day (2026-12-05: up to 0.7 m), and each such stretch was a row of boxes 0.3 m deep on the track
+        self.declare_parameter('obstacle_wall_margin', 0.15)
         self.bend_ok = True
         self.prev_bend = None    # (index of the first path point, offsets) of the last detour plan
         self.map_obs = None
@@ -1744,7 +1833,8 @@ class MPPI(Node):
                                                        depth=0.05 if box else 0.2, center_ahead=0.23 if box else 0.0,
                                                        moving_travel=float(gp('h2h_moving_travel')))
             self.h2h_merge = False   # coming back to the raceline after a pass / switchback
-            self.h2h_limits = dict(a_lat=opts['a_lat'], a_lon=opts['a_lon'], v_min=opts['v_min'], v_max=opts['v_max'])
+            # (per waypoint: a_lat_zones hold for the line the ego passes on and for its late-apex line too)
+            self.h2h_limits = dict(a_lat=self.a_lat_wp, a_lon=opts['a_lon'], v_min=self.v_min_wp, v_max=opts['v_max'])
             self.h2h_speed_scale = float(self.get_parameter('speed_scale').value)
             sb_corners, self.h2h_attack_wps = [], None
             self.h2h_sb_model = None
@@ -1753,8 +1843,8 @@ class MPPI(Node):
                 d_att = lines_lib.fit_offsets(ls['attack'], len(self.waypoints))
                 self.h2h_attack_d = d_att
                 self.h2h_attack_wps = lines_lib.make_waypoints(
-                    self.waypoints[:, :2], d_att, a_lat=opts['a_lat'], a_lon=opts['a_lon'],
-                    v_min=opts['v_min'], v_max=opts['v_max'])
+                    self.waypoints[:, :2], d_att, a_lat=self.a_lat_wp, a_lon=opts['a_lon'],
+                    v_min=self.v_min_wp, v_max=opts['v_max'])
                 self.h2h_attack_wps[:, 3] = np.clip(
                     self.h2h_attack_wps[:, 3] * float(self.get_parameter('speed_scale').value), 0.0, cfg.MAX_SPEED)
                 # the same lines as the line model drives them, for the timing of the switchback
@@ -2049,7 +2139,12 @@ class MPPI(Node):
         reasons = []
         if self.last_t is not None:
             d_jump = np.hypot(p.x - self.last_xy[0], p.y - self.last_xy[1])
-            if d_jump > 1.0:
+            # (changed: 1 m more than the car's speed explains, not 1 m. Between two poses 0.14 s apart a
+            # car at 7 m/s drives 1 m: bag run_1205_195528, six 'jumps' of 1.03-1.17 m on the straight at
+            # 4.7-7.5 m/s after steps of 84-220 ms, the plan thrown away each time. Over all runs of
+            # 2026-12-02 and 12-05: 33 resets by the old rule, 5 by this one, those five 1.3-16 m at 0-1.6 m/s)
+            dt_pose = float(np.clip(t - self.last_pose_t, 0.0, cfg.H * cfg.DT)) if self.last_pose_t is not None else 0.0
+            if d_jump > 1.0 + max(float(v), self.last_v, 0.0) * dt_pose:
                 reasons.append(f'pose jump {d_jump:.2f} m')
             if t < self.last_t:
                 reasons.append(f'stamp backwards {1e3 * (t - self.last_t):.0f} ms')
@@ -2068,6 +2163,7 @@ class MPPI(Node):
                 self.U, self.Sigma = shift_warm_start(self.U, self.Sigma, n, cfg)
                 self.last_t += n * cfg.DT
         self.last_xy = (p.x, p.y)
+        self.last_pose_t, self.last_v = t, float(v)
         t_c = time.perf_counter()
 
         # added: local clearance grid from the newest scan, placed with the measured pose
@@ -2291,7 +2387,8 @@ class MPPI(Node):
                     hold_blind=bool(gp('bend_hold_blind')), curvature=bool(gp('bend_curvature')),
                     curv_scale=float(gp('bend_curv_scale')), station=float(gp('bend_station')),
                     consistency=float(gp('bend_consistency')), map_prior=self.map_obs is not None,
-                    ay=float(gp('bend_ay')), gentle=bool(gp('bend_gentle')), info={})
+                    ay=float(gp('bend_ay')), gentle=bool(gp('bend_gentle')),
+                    station_auto=bool(gp('bend_station_auto')), info={})
         path, o_path, i0, self.bend_ok = detour_offsets(self.waypoints, px, py, yaw, v, obs,
                                                         (scan[0], scan[1]), self.lidar_offset, cfg, opts,
                                                         self.prev_bend)
@@ -2692,9 +2789,11 @@ class MPPI(Node):
         gp = lambda k: float(self.get_parameter(k).value)
         self.map_obs = MapObstacles.from_occupancy_grid(msg, depth=gp('obstacle_depth'),
                                                         decay=gp('obstacle_decay'),
-                                                        mem_range=gp('obstacle_range'))
+                                                        mem_range=gp('obstacle_range'),
+                                                        wall_margin=gp('obstacle_wall_margin'))
         self.get_logger().info(f'map prior: {msg.info.width} x {msg.info.height} cells at '
-                               f'{msg.info.resolution} m, {int(self.map_obs.wall.sum())} wall/unknown')
+                               f'{msg.info.resolution} m, {int(self.map_obs.wall.sum())} wall/unknown, '
+                               f'wall margin {self.map_obs.wall_margin:.2f} m')
 
     def speed_callback(self, msg):
         """real car only: forward speed from the VESC odometry"""
@@ -2705,8 +2804,9 @@ class MPPI(Node):
         now = self.get_clock().now().to_msg()
         X = np.asarray(X)
         w0 = np.asarray(w)[:, 0]
-        idx = np.linspace(0, cfg.T - 1, min(n_show, cfg.T)).astype(int)
-        w_show = w0[idx] / (w0[idx].max() + 1e-12)
+        n_samples = max(0, min(int(self.get_parameter('visualize_samples').value), n_show, cfg.T))
+        idx = np.linspace(0, cfg.T - 1, n_samples).astype(int)
+        w_show = w0[idx] / (w0[idx].max() + 1e-12) if n_samples else w0[idx]
 
         def line(mid, pts, color, width):
             m = Marker()

@@ -67,6 +67,8 @@ ARGUMENTS = [
     ('v_max', '3.0', '[m/s] top speed'),
     ('a_lat', '3.7', '[m/s^2] cornering (0.8 x the limit measured in steady circles, 4.5-4.9)'),
     ('a_lon', '2.53', '[m/s^2] accelerating / braking'),
+    ('a_lat_zones', '', "stretches with their own cornering limit: 'S0-S1:A_LAT,...' [m along the raceline, m/s^2], "
+                        "e.g. '51.5-61.2:2.8' (final_track: the three corners before the last hairpin). '' = none"),
     ('defender_slow', '1.3', 'role:=defender: this many times slower through corners than a_lat gives'),
     ('deadman_button', '8', 'joy button to hold while driving (8 = left trigger of the 8BitDo pad); -1 = none'),
     ('fused_pose', 'true', 'false: the particle filter\'s pose as it is (no gyro on the car)'),
@@ -115,7 +117,17 @@ H2H_CAR = {
     'h2h_start_hold': 0.0,
     # a moving car is one that has come 0.8 m along the track (bags race3_0002-0005: things next to
     # the track that are not on the map were 'moving cars' in 11-25 % of the scans, 1.4-7 % with this)
-    'h2h_moving_travel': 0.8,
+    # (0.4 since 2026-12-05: with h2h_wall_margin 0.45 the hoses are walls again, and at 0.8 a car driving
+    # 2-3.6 m/s was a standing object until the ego was on its tail: bag run_1205_191651, T 131.8 and 203.6 s)
+    'h2h_moving_travel': 0.4,
+    # the walls are hoses that move: 2026-12-05 they stood 0.30-0.43 m (at most 0.7 m) inside the map's
+    # walls at five places. A return within this of a map wall is the wall, for the obstacle grid (was
+    # 0.15: each stretch a row of boxes, the detour plan flipped on the straight) and for the opponent
+    # tracker and the slow-down (was 0.25: the hose end at s 46 was a car to follow). A car closer than
+    # this to a wall is then not a car to the tracker; it still blocks its cells of the grid.
+    # NOT driven on the car yet
+    'obstacle_wall_margin': 0.45,
+    'h2h_wall_margin': 0.45,
     # steering limit: what the servo has. vesc.yaml (gain -1.05, offset 0.54, servo 0.10..0.94, 0.02
     # inside the travel measured on a stand, 2026-11-30) allows +0.419 rad (left) .. -0.381 (right);
     # the driver clips anything beyond that (it logs each one). NOT driven yet beyond +-0.34: at
@@ -228,6 +240,7 @@ def car_config(a):
         'waypoint_file': a['raceline'] or a['track'] + '_raceline.csv',
         'waypoint_direction': 'keep',
         'v_max': v_max, 'a_lat': a_lat, 'a_lon': float(a['a_lon']),
+        'a_lat_zones': a['a_lat_zones'],
         # a detour around something on the path may ask the tyres for what the raceline asks, no more: no
         # curve of it sharper than a_lat / v^2, and the reference speed held to what its curves allow
         # (mppi_node.py bend_ay). Without it the plan around a car parked on the straight is a swerve of
