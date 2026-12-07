@@ -33,16 +33,57 @@ def _advance(x, y, yaw, v, w, dt, lever):
             yaw + w * dt)
 
 
+class GyroBias:
+    """
+    The gyro's zero, measured while the car stands. Standing wheels alone do not say that the gyro
+    should read zero: a car that is carried back onto the line or turned by hand has wheel speed 0 and
+    a yaw rate of up to 170 deg/s. Taking "whatever the gyro shows while the speed is 0" as the bias
+    (the first version) left it at +4.3 deg/s for the next 68 s of driving, with the gyro's real zero at
+    -0.3 (run_1205_200613, T 201-215 the car was put back by hand; 10 of the run's 12 stops moved it).
+    So: only a full `window` s of standing in which the gyro is quiet (std below max_std; at rest it is
+    0.05-0.2 deg/s) and reads less than max_abs (2 deg/s; the bias of the day's runs: -0.1 to -0.45)
+    counts, and its mean is the new bias. (max_abs: a car turned evenly on a turntable is quiet too.)
+    """
+
+    def __init__(self, window=1.0, max_std=0.005, max_abs=0.035, gain=0.5):
+        self.window, self.max_std, self.max_abs, self.gain = float(window), float(max_std), float(max_abs), float(gain)
+        self.bias, self.n_set, self.buf = 0.0, 0, []
+
+    def update(self, t, w, standing):
+        """w [rad/s] as the gyro reports it at time t -> the bias [rad/s] to take off it"""
+        if not standing:
+            self.buf = []
+            return self.bias
+        self.buf.append((float(t), float(w)))
+        if t - self.buf[0][0] >= self.window:
+            vals = np.array([b[1] for b in self.buf])
+            m = float(vals.mean())
+            if len(vals) >= 10 and float(vals.std()) < self.max_std and abs(m) < self.max_abs:
+                self.bias = m if self.n_set == 0 else self.bias + self.gain * (m - self.bias)
+                self.n_set += 1
+            self.buf = []
+        return self.bias
+
+
 class PoseFuser:
-    def __init__(self, lag=0.125, lever=0.0, history=2.0, blend=1.0):
+    def __init__(self, lag=0.125, lever=0.0, history=2.0, blend=1.0, blend_yaw=None, yaw_snap=0.35):
         """
         lag     [s] age of a particle-filter pose when it is received
         lever   [m] the pose point ahead of the rear axle
         history [s] of motion samples kept
         blend   1.0 = jump to each new particle-filter pose; < 1 takes that fraction of the
                 correction per pose (smoother, slower to follow the filter)
+        blend_yaw  the same for the heading alone (None = blend). The gyro gives the change of the
+                heading over a second to a fraction of a degree; the particle filter's heading
+                wanders by 3-5 deg within 0.2-0.4 s at 7 m/s (run_1205_200613), and everything the
+                scan sees 5-9 m ahead is then drawn 0.3-0.6 m to the side. With 16 poses a second
+                the heading follows the filter with a time constant of 1 / (16 blend_yaw) s.
+        yaw_snap   [rad] a heading correction larger than this is taken in full (the filter has
+                found the car somewhere else: do not creep there)
         """
         self.lag, self.lever, self.blend = float(lag), float(lever), float(blend)
+        self.blend_yaw = self.blend if blend_yaw is None else float(blend_yaw)
+        self.yaw_snap = float(yaw_snap)
         self.history = float(history)
         self.motion = deque()      # (t, v, w), each valid from its t until the next sample
         self.anchor = None         # (t, x, y, yaw): pose at time t
@@ -84,8 +125,11 @@ class PoseFuser:
                 if t_meas >= self.anchor[0] else self.anchor[1:]
             dyaw = np.arctan2(np.sin(yaw - eyaw), np.cos(yaw - eyaw))
             self.last_correction = (x - ex, y - ey, dyaw)
-            if self.blend < 1.0 and t_meas >= self.anchor[0]:
-                x, y, yaw = ex + self.blend * (x - ex), ey + self.blend * (y - ey), eyaw + self.blend * dyaw
+            if t_meas >= self.anchor[0]:
+                if self.blend < 1.0:
+                    x, y = ex + self.blend * (x - ex), ey + self.blend * (y - ey)
+                if self.blend_yaw < 1.0 and abs(dyaw) <= self.yaw_snap:
+                    yaw = eyaw + self.blend_yaw * dyaw
         self.anchor = (t_meas, x, y, yaw)
 
     def pose(self, t):

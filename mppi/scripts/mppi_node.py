@@ -918,6 +918,51 @@ class MapObstacles:
         self.mem = np.zeros(self.wall.shape, dtype=np.float32)
         self.wall_margin, self.decay, self.hit_thresh = wall_margin, decay, hit_thresh
         self.mem_range, self.depth = mem_range, depth
+        self._sd = None    # (signed distance to the walls' surface, its gradient x, y), made at the first scan_yaw
+
+    def scan_yaw(self, ranges, angles, lx, ly, yaw, r_min=1.5, r_max=10.0, band=0.6, huber=0.15, iters=3,
+                 limit=0.14, min_returns=30):
+        """
+        Added: the heading error of the pose a scan is drawn with, from the scan itself. [rad] to add to yaw
+        (the scan turned about the laser at lx, ly) so that its wall returns lie on the map's walls, and the
+        number of returns used.
+        The pose's heading is off by 2-3 deg rms at speed (up to 5-7 deg for a scan or two), and what the
+        scan sees r m ahead is drawn r x that to the side: 0.3-0.6 m at 5-9 m. Bag run_1205_200613, T 277: a
+        box standing 0.5-0.95 m left of the raceline was drawn ON it from 5.5 m, the detour went left, then
+        right, and the car hit it at 6 m/s. Smoothing the heading with the gyro did not help (the error is
+        slow, not jitter). The walls next to the box are off by the same angle, and the map says where they
+        are: least squares over the returns within `band` of a wall, of the signed distance to the wall's
+        surface against a rotation, `iters` times, far returns weighing more (they move more per degree).
+        Standing boxes of 5 bags followed from 10 m in (their place = where they are seen from under 3 m),
+        sideways error from 3-10 m: 0.20 -> 0.11, 0.28 -> 0.26, 0.24 -> 0.21, 0.31 -> 0.26, 0.33 -> 0.22 m rms;
+        the box above 0.25 -> 0.11 (largest 0.65 -> 0.18). 0.9 ms per scan.
+        Not corrected: fewer than min_returns usable returns (0 is returned).
+        """
+        if self._sd is None:
+            sd = (distance_transform_edt(~self.wall) - distance_transform_edt(self.wall)) * self.res
+            sd = np.where(sd > 0, sd - 0.5 * self.res, sd + 0.5 * self.res).astype(np.float32)
+            gy, gx = np.gradient(sd, self.res)
+            self._sd = (sd, gx.astype(np.float32), gy.astype(np.float32))
+        SD, GX, GY = self._sd
+        ok = np.isfinite(ranges) & (ranges > r_min) & (ranges < r_max)
+        r, a = ranges[ok], angles[ok]
+        eps, n_use = 0.0, 0
+        for _ in range(iters):
+            b = yaw + eps + a
+            c = np.floor((lx + r * np.cos(b) - self.ox) / self.res).astype(np.int32)
+            rr = np.floor((ly + r * np.sin(b) - self.oy) / self.res).astype(np.int32)
+            ins = (rr >= 0) & (rr < SD.shape[0]) & (c >= 0) & (c < SD.shape[1])
+            sd, gx, gy = np.zeros(len(r)), np.zeros(len(r)), np.zeros(len(r))
+            sd[ins], gx[ins], gy[ins] = SD[rr[ins], c[ins]], GX[rr[ins], c[ins]], GY[rr[ins], c[ins]]
+            g = r * (-gx * np.sin(b) + gy * np.cos(b))          # d(signed distance) / d(eps)
+            use = ins & (np.abs(sd) < band) & (np.abs(g) > 0.3 * r)   # near a wall that a rotation moves it across
+            n_use = int(use.sum())
+            if n_use < min_returns:
+                return 0.0, n_use
+            w = np.where(np.abs(sd[use]) < huber, 1.0, huber / np.maximum(np.abs(sd[use]), 1e-6))
+            eps = float(np.clip(eps - np.sum(w * sd[use] * g[use]) / max(float(np.sum(w * g[use] ** 2)), 1e-6),
+                                -limit, limit))
+        return eps, n_use
 
     @classmethod
     def from_occupancy_grid(cls, msg, **kw):
@@ -952,8 +997,9 @@ class MapObstacles:
         cells = np.unique(np.c_[r[keep], c[keep]], axis=0)
         self.mem[cells[:, 0], cells[:, 1]] += 1.0
 
-    def local_grid(self, ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, ahead=0.0):
-        """same output as scan_to_grid: (dist, ox, oy) around the car, axis-aligned"""
+    def local_grid(self, ranges, angles, range_min, px, py, yaw, lidar_offset, cfg, ahead=0.0, extra=None):
+        """same output as scan_to_grid: (dist, ox, oy) around the car, axis-aligned
+        extra (added): (K, 2) map points that are blocked as well (where a thing that moves sideways will be)"""
         n, res = cfg.OBS_CELLS, cfg.OBS_RES
         half = 0.5 * n * res
         gx = px + ahead * np.cos(yaw) - half
@@ -982,6 +1028,11 @@ class MapObstacles:
             ey = ly + (rh[:, None] + ext) * np.sin(yaw + ah)[:, None]
             gc = np.floor((ex - gx) / res).astype(np.int32)
             gr = np.floor((ey - gy) / res).astype(np.int32)
+            k = (gr >= 0) & (gr < n) & (gc >= 0) & (gc < n)
+            blocked[gr[k], gc[k]] = True
+        if extra is not None and len(extra):
+            gc = np.floor((extra[:, 0] - gx) / res).astype(np.int32)
+            gr = np.floor((extra[:, 1] - gy) / res).astype(np.int32)
             k = (gr >= 0) & (gr < n) & (gc >= 0) & (gc < n)
             blocked[gr[k], gc[k]] = True
         dist = distance_transform_edt(~blocked) * res
@@ -1322,6 +1373,12 @@ class MPPI(Node):
         self.declare_parameter('lambda', float(MPPIConfig.LAMBDA))
         self.declare_parameter('ess_target', float(MPPIConfig.ESS_TARGET))  # > 0: adaptive lambda
         self.declare_parameter('u_std', list(MPPIConfig.U_STD))
+        # added: the limits of MPPI's acceleration [m/s^2] (MPPIConfig.MAX_ACCEL / MIN_ACCEL, +-3.0). The speed
+        # command is v + a * accel_lead_time / brake_lead_time (0.2 s): +-3 is 0.6 m/s from the car's speed.
+        # Bags run_1206_121644 / 123019: the car does 3.1-3.3 m/s^2 both ways whatever the command (also with
+        # the command 5 m/s under its speed), which is the VESC's default speed ramp (25000 ERPM/s / 7591).
+        self.declare_parameter('accel_max', float(MPPIConfig.MAX_ACCEL))
+        self.declare_parameter('accel_min', float(MPPIConfig.MIN_ACCEL))
         # added: a cost on steering beyond what the model's tyres turn into yaw rate (MPPIConfig.STEER_SAT_PENALTY).
         # 0 = off. NOT driven on the car; scripts/closed_loop_bench.py is where it was tried
         self.declare_parameter('steer_sat_penalty', 0.0)
@@ -1526,6 +1583,8 @@ class MPPI(Node):
                          LAMBDA=float(self.get_parameter('lambda').value),
                          ESS_TARGET=float(self.get_parameter('ess_target').value),
                          U_STD=tuple(float(q) for q in self.get_parameter('u_std').value),
+                         MAX_ACCEL=float(self.get_parameter('accel_max').value),
+                         MIN_ACCEL=float(self.get_parameter('accel_min').value),
                          STEER_SAT_PENALTY=max(float(self.get_parameter('steer_sat_penalty').value), 0.0),
                          STEER_SAT_AY=float(self.get_parameter('steer_sat_ay').value))
         if any(getattr(self.config, k) != val for k, val in overrides.items()):
@@ -1630,6 +1689,12 @@ class MPPI(Node):
         # that curve allows, braking for it with bend_decel [m/s^2] (plan_lateral_offsets_curv: ay, info)
         self.declare_parameter('bend_ay', 0.0)
         self.declare_parameter('bend_decel', 2.5)
+        # added: the speed limit of a detour curve is never below this [m/s] (0 = no floor). The limit is
+        # sqrt(bend_ay / curvature of the plan), and a plan that is NOT free bends as no car can: 1.5 m/s is
+        # a curvature of 1.64 1/m, the car steers ~1.0. Bag run_1206_123019: the limit was below 2.5 m/s for
+        # 90 s of 387 s of driving, below 2.0 for 52 s, 75 % of that from plans that were not free; with the
+        # caps acting on the speed command (brake_direct) the car was braked to them at once.
+        self.declare_parameter('bend_v_min', 0.0)
         # added (with bend_ay): True = a detour's curves as gentle as the car needs them at the waypoints'
         # speed there, where such a detour exists, not as sharp as the speed it has now allows
         # (plan_lateral_offsets_curv v_gentle). NOT driven on the car
@@ -1748,6 +1813,51 @@ class MPPI(Node):
         # corner 1 m closer and 1 m/s faster, and in 6 of 8 runs was 0.06-0.23 m off that car's
         # rear corner at the apex. Left at 1.0.)
         self.declare_parameter('h2h_follow_decel', 1.0)
+        self.declare_parameter('h2h_look_far', 0.0)      # [m] see h2h.Tactician (0 = its `look`, 4 m)
+        self.declare_parameter('h2h_dv_same_place', False)   # see h2h.Tactician
+        self.declare_parameter('h2h_keep_inside', False)     # see h2h.Tactician
+        self.declare_parameter('h2h_gap_law', True)          # see h2h.Tactician (False: no following gap)
+        self.declare_parameter('h2h_pass_blend', 1.0)        # see h2h.Tactician
+        self.declare_parameter('h2h_pass_profile_fix', False)   # see where the passing line gets its speeds
+        self.declare_parameter('h2h_follow_no_bend_cap', False)  # see where bend_vlim caps the speed
+        self.declare_parameter('h2h_drop_max', 1.5)          # [m/s] see h2h.Tactician
+        self.declare_parameter('h2h_pace_now', False)        # see h2h.Tactician
+        self.declare_parameter('h2h_clear_side', 0.0)        # [m] see h2h.Tactician (0 = off)
+        self.declare_parameter('h2h_soft_margin', 0.0)       # [m/s] see h2h.Tactician (0 = always)
+        # a pass starts only if the ego can be h2h_finish_gap m past the car (centre to centre; -0.3 = its
+        # nose 0.3 m in front, +0.25 = alongside) within h2h_finish_slack x the time the open stretch lasts.
+        # Tactician alone, final_track, a car at 0.8 x the raceline's speed: with +0.25 a pass starts on the
+        # main straight, on the right, and the ego is level with that car at s 19.6 -- the entry of the left
+        # corner, on its OUTSIDE. Not the default.
+        self.declare_parameter('h2h_finish_gap', -0.3)
+        self.declare_parameter('h2h_finish_slack', 0.85)
+        self.declare_parameter('h2h_brake_decel', 0.0)   # [m/s^2] see h2h.Tactician (0 = the first law)
+        # added: a speed cap (following a car, a standing thing ahead, a curve of the detour) acts on the speed
+        # COMMAND. The command is v + a0 * brake_lead_time with a0 MPPI's first acceleration, and that changes
+        # by ~1 m/s^2 per step: with the cap at 3.2-4.0 m/s and the car at 6.9 the command was still +1.0, +0.6
+        # for 0.4 s and -1.4 after 0.7 s (run_1205_210609 T 294.5: rear-ended the car ahead; run_1205_200613
+        # T 277: the same before a standing box). Above the cap by more than brake_direct_margin, a0 is at
+        # most -(v - cap - margin) / brake_direct_tau, not below MIN_ACCEL. Not for the factors of the scan
+        # (obstacles next to the car, narrow gaps): those flicker, and the car should not brake hard for them.
+        # added: setting off from a standstill. The command is v + a0 * accel_lead_time, and a0 climbs by
+        # ~1 m/s^2 per step: after the deadman is pressed the commands are 0.13, 0.17, 0.46, 0.82 m/s, the
+        # motor does not turn below ~0.5, and the car moves after 0.42 s (10 starts, run_1206_131441 / 142948).
+        # Below launch_speed, with the reference at least 1.5 m/s above the car and no cap below that: a0 is
+        # MAX_ACCEL at once and the command at least launch_speed. 0 = off.
+        self.declare_parameter('launch_speed', 0.0)
+        # added: the garbage collector's full pass looks at every object the process has, the JAX and ROS
+        # ones from the start included: 120-260 ms every ~43 s on the car, a control step of 250-370 ms each
+        # time, and it finds 0-10 objects (run_1206_124450, 131441, 142948: all but a few of the steps over
+        # 200 ms). gc.freeze() after the warm-up, and once more the first time the car stands after 30 steps
+        # (map received, every path compiled), takes what exists then out of those passes.
+        self.declare_parameter('gc_freeze', False)
+        self.declare_parameter('brake_direct', False)
+        # brake_direct_ref: the same against the reference speed of the raceline itself. run_1206_160248
+        # (v_max 9), T 639.7: 9.0 m/s at s 9.9 where the reference is 7.9, a0 between -0.7 and +1.1 for the
+        # next 4 m, 2.5 m/s over at s 13.9, full braking only from s 14.6 (a detour cap), 3.4 m wide after it.
+        self.declare_parameter('brake_direct_ref', False)
+        self.declare_parameter('brake_direct_margin', 0.3)
+        self.declare_parameter('brake_direct_tau', 0.4)
         self.declare_parameter('h2h_pass_margin', 0.5)   # [m] soft margin to the car being passed
         # > 0: corners are judged by the speed driven there (side by side behind slow cars, moving
         # up on the inside into a corner), e.g. 0.7 = 70 % of the grip. Off: it crashed in tests
@@ -1760,6 +1870,14 @@ class MPPI(Node):
         self.h2h_go_t = None
         self.declare_parameter('h2h_standing_cars', True)  # tracked objects that stand still count as car bodies
         self.declare_parameter('h2h_scan_motion', True)    # bring the scan from its own time to the pose's
+        # added: turn every scan about the laser until its wall returns lie on the map's walls (MapObstacles.scan_yaw)
+        self.declare_parameter('scan_yaw_fix', False)
+        # added: a tracked thing that moves SIDEWAYS (h2h.OpponentTracker, `crossing`): the cells it will be in
+        # when the ego gets there are blocked too, so the detour passes behind it. What the scan sees of it
+        # now stays blocked as it is.
+        self.declare_parameter('h2h_cross', False)
+        self.declare_parameter('h2h_cross_speed', 0.5)     # [m/s] sideways, smoothed over 0.2 s
+        self.declare_parameter('h2h_cross_travel', 0.25)   # [m] sideways since it was first seen
         self.declare_parameter('h2h_standing_speed', 1.8)  # [m/s] past a car that stands on the track
         # added: a standing object closer than this [m] to a wall of the map is not a car that stands on the
         # track: no car body in the cost and no h2h_standing_speed for it (the obstacle grid still has it).
@@ -1831,7 +1949,10 @@ class MPPI(Node):
             self.h2h_tracker = h2h_lib.OpponentTracker(self.h2h_frame, wall_margin=float(gp('h2h_wall_margin')),
                                                        max_range=float(gp('h2h_range')),
                                                        depth=0.05 if box else 0.2, center_ahead=0.23 if box else 0.0,
-                                                       moving_travel=float(gp('h2h_moving_travel')))
+                                                       moving_travel=float(gp('h2h_moving_travel')),
+                                                       cross_speed=float(gp('h2h_cross_speed')) if gp('h2h_cross') else 0.0,
+                                                       cross_travel=float(gp('h2h_cross_travel')))
+            self.h2h_extra, self.scan_yaw_stat = None, [0, 0.0, 0.0]   # scans, sum of eps^2, largest |eps|
             self.h2h_merge = False   # coming back to the raceline after a pass / switchback
             # (per waypoint: a_lat_zones hold for the line the ego passes on and for its late-apex line too)
             self.h2h_limits = dict(a_lat=self.a_lat_wp, a_lon=opts['a_lon'], v_min=self.v_min_wp, v_max=opts['v_max'])
@@ -1891,6 +2012,18 @@ class MPPI(Node):
                                              follow_decel=float(gp('h2h_follow_decel')), a_lat=float(opts['a_lat']),
                                              grip_use=float(gp('h2h_grip_use')), pass_wait=float(gp('h2h_pass_wait')),
                                              react_time=float(gp('h2h_react_time')),
+                                             look_far=float(gp('h2h_look_far')),
+                                             brake_decel=float(gp('h2h_brake_decel')),
+                                             dv_same_place=bool(gp('h2h_dv_same_place')),
+                                             keep_inside=bool(gp('h2h_keep_inside')),
+                                             gap_law=bool(gp('h2h_gap_law')),
+                                             pass_blend=float(gp('h2h_pass_blend')),
+                                             drop_max=float(gp('h2h_drop_max')),
+                                             pace_now=bool(gp('h2h_pace_now')),
+                                             clear_side=float(gp('h2h_clear_side')),
+                                             soft_margin=float(gp('h2h_soft_margin')),
+                                             finish_gap=float(gp('h2h_finish_gap')),
+                                             finish_slack=float(gp('h2h_finish_slack')),
                                              dive_out=float(gp('h2h_dive_out')), dive_kappa=float(gp('h2h_dive_kappa')),
                                              dive_gap=float(gp('h2h_dive_gap')), dive_dv=float(gp('h2h_dive_dv')))
             self.h2h_tac.sb_model = self.h2h_sb_model if gp('h2h_sb_model') else None
@@ -1953,9 +2086,22 @@ class MPPI(Node):
         # turned on only after all warm-up compiles: from here on every "Compiling ..."
         # line is a compile while driving
         jax.config.update("jax_log_compiles", True)
+        self._gc_frozen, self._gc_n = 0, 0
+        if self.get_parameter('gc_freeze').value:
+            gc.collect()
+            gc.freeze()
+            self._gc_frozen = 1
+            self.get_logger().info(f'garbage collector: {gc.get_freeze_count()} objects frozen after the warm-up')
 
     def odom_callback(self, odom_msg):
         cfg = self.config
+        self._gc_n += 1
+        if self._gc_frozen == 1 and self._gc_n > 30 and abs(odom_msg.twist.twist.linear.x) < 0.05 \
+                and (self.measured_speed is None or abs(self.measured_speed) < 0.05):
+            gc.collect()        # (the car stands: this pause costs nothing)
+            gc.freeze()
+            self._gc_frozen = 2
+            self.get_logger().info(f'garbage collector: {gc.get_freeze_count()} objects frozen (standing, step {self._gc_n})')
         # TODO: extract the state x0 = [p_x, p_y, yaw, v] from the ROS msg
         p = odom_msg.pose.pose.position
         q = odom_msg.pose.pose.orientation
@@ -2113,7 +2259,15 @@ class MPPI(Node):
             gap_h2h = self.h2h_tac.gap if self.h2h else np.nan
             if not (np.isfinite(gap_h2h) and gap_h2h > 0.0 and self.narrow_d > gap_h2h - 0.5):
                 f_slow = min(f_slow, v_narrow / max(float(self.waypoints[i_car, 3]), 0.1))
-        if scan is not None and self.bend_vlim is not None:
+        # added (h2h_follow_no_bend_cap): not while a car within 6 m ahead is the tactician's target. Behind a car
+        # the detour plan is "not free" and swings 0.7-1.0 m from side to side, its curve limit (2.5-3.4 m/s)
+        # comes and goes from step to step, and with the caps acting on the speed command the ego brakes at
+        # -1.5..-2 m/s^2 and lets go again: run_1206_190821, FOLLOW: the tactician's own cap below the ego's
+        # speed in 6 % of the steps, this one below the tactician's in 39 %. The tactician's cap, the scan
+        # factor and MPPI's own obstacle and car costs stay.
+        gap_t = self.h2h_tac.gap if self.h2h else np.nan
+        behind_car = bool(self.get_parameter('h2h_follow_no_bend_cap').value and np.isfinite(gap_t) and 0.0 < gap_t < 6.0)
+        if scan is not None and self.bend_vlim is not None and not behind_car:
             # added (bend_ay): the curves of the last detour plan, each with the speed the tyres allow
             # there: be that slow when the car gets there
             d_b = self.bend_vlim[0] - max(v, 0.0) * (max(float(self.get_parameter('latency_comp').value), 0.0) + hold_s + cfg.DT)
@@ -2125,6 +2279,7 @@ class MPPI(Node):
         # still lets the reference speed up further ahead, where the profile is faster
         ref = self.calc_ref_trajectory(x0, wps[:, 0], wps[:, 1], wps[:, 2],
                                        np.minimum(wps[:, 3] * f_slow, v_cap))
+        self.v_cap_now = float(v_cap)     # for brake_direct
         self.h2h_dbg = (f_slow, float(np.asarray(ref)[1, 3]), float(np.asarray(ref)[-1, 3]), f_obs,
                         -1.0 if self.narrow_d is None else self.narrow_d)  # for the h2h log
         t_b = time.perf_counter()
@@ -2179,6 +2334,7 @@ class MPPI(Node):
                 obs = self.map_obs.local_grid(
                     ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
                     ahead=self.grid_ahead_at(v, 'map_grid_ahead'),
+                    extra=getattr(self, 'h2h_extra', None) if self.h2h else None,
                 )
             else:
                 obs = scan_to_grid(ranges, angles, range_min, p.x, p.y, yaw, self.lidar_offset, cfg,
@@ -2259,7 +2415,23 @@ class MPPI(Node):
         # and the car accelerated at half of what MPPI planned (1.3 instead of 2.4 m/s^2 in the
         # simulator: 0.4 s per lap on the two straights).
         v_cmd = v_plan if self.get_parameter('speed_cmd_predicted').value else v
-        drive.drive.speed = float(np.clip(v_cmd + a0 * lead, cfg.MIN_SPEED, cfg.MAX_SPEED))
+        if self.get_parameter('brake_direct').value:
+            v_lim_now = getattr(self, 'v_cap_now', np.inf)
+            if self.get_parameter('brake_direct_ref').value and self.h2h_dbg is not None:
+                v_lim_now = min(v_lim_now, float(self.h2h_dbg[1]))
+            over = v_cmd - v_lim_now - float(self.get_parameter('brake_direct_margin').value)
+            if over > 0.0:
+                a0 = max(min(a0, -over / max(float(self.get_parameter('brake_direct_tau').value), 0.05)),
+                         float(cfg.MIN_ACCEL))
+                lead = float(self.get_parameter('brake_lead_time').value)
+        launch = float(self.get_parameter('launch_speed').value)
+        boost = 0.0
+        if launch > 0.0 and 0.0 <= v < launch and self.h2h_dbg is not None \
+                and min(self.h2h_dbg[1], getattr(self, 'v_cap_now', np.inf)) > max(v, 0.0) + 1.5:
+            a0 = float(cfg.MAX_ACCEL)
+            lead = float(self.get_parameter('accel_lead_time').value)
+            boost = launch
+        drive.drive.speed = float(np.clip(max(v_cmd + a0 * lead, boost), cfg.MIN_SPEED, cfg.MAX_SPEED))
         # added: stuck recovery. MPPI only drives forward, so in a spot where every forward
         # trajectory collides (stopped with the nose at a wall after a swerve, or behind an
         # obstacle in a tight turn) it brakes and stays there for good: twice in the head-to-head
@@ -2339,6 +2511,14 @@ class MPPI(Node):
                 trk = self.h2h_tracker.confirmed()
                 msg += (f', h2h {self.h2h_tac.state} {self.h2h_tac.info}, '
                         f'cars {sum(tr.moving for tr in trk)}/{len(trk)}')
+                n_cross = sum(getattr(tr, 'crossing', False) for tr in self.h2h_tracker.tracks)
+                if n_cross:
+                    msg += f', {n_cross} crossing'
+                st = self.scan_yaw_stat
+                if st[0]:
+                    msg += (f', scan yaw fix {np.degrees(np.sqrt(st[1] / st[0])):.1f} deg rms, '
+                            f'max {np.degrees(st[2]):.1f}')
+                    self.scan_yaw_stat = [0, 0.0, 0.0]
             if self.avoid:  # added: where the time goes
                 msg += f', grid {1e3 * self.t_grid:.1f} ms, bend {1e3 * self.t_bend:.1f} ms'
             if self.max_gap > 0.1:  # the car drove blind for > 0.1 s: VM / visualization hiccup
@@ -2393,7 +2573,8 @@ class MPPI(Node):
                                                         (scan[0], scan[1]), self.lidar_offset, cfg, opts,
                                                         self.prev_bend)
         self.prev_bend = (i0, o_path)
-        self.bend_vlim = (opts['info']['d'], opts['info']['v_lim']) if 'v_lim' in opts['info'] else None
+        self.bend_vlim = (opts['info']['d'], np.maximum(opts['info']['v_lim'], float(gp('bend_v_min')))) \
+            if 'v_lim' in opts['info'] else None
         clearance = float(gp('narrow_clearance'))
         frame = self.h2h_frame
         map_clear = frame.clearance if (frame is not None and frame.wall_dist is not None
@@ -2501,6 +2682,13 @@ class MPPI(Node):
             # look the ego's pose up at the time of the scan (not the newest pose)
             self.h2h_seq, self.h2h_t = self.scan_seq, self.scan_stamp
             sx, sy, syaw = self.pose_at(self.scan_stamp)
+            if self.map_obs is not None and self.get_parameter('scan_yaw_fix').value:
+                lxs, lys = sx + self.lidar_offset * np.cos(syaw), sy + self.lidar_offset * np.sin(syaw)
+                eps, _ = self.map_obs.scan_yaw(ranges, angles, lxs, lys, syaw)
+                syaw = syaw + eps                      # about the laser: the rear axle moves with it
+                sx, sy = lxs - self.lidar_offset * np.cos(syaw), lys - self.lidar_offset * np.sin(syaw)
+                st = self.scan_yaw_stat
+                st[0], st[1], st[2] = st[0] + 1, st[1] + eps * eps, max(st[2], abs(eps))
             self.h2h_scan_pose = (sx, sy, syaw)
             self.h2h_tracker.update(ranges, angles, sx + self.lidar_offset * np.cos(syaw),
                                     sy + self.lidar_offset * np.sin(syaw), syaw, self.scan_stamp)
@@ -2519,6 +2707,36 @@ class MPPI(Node):
         tac.step(s_e, d_e, v, moving, t_pose)
         if tac.changed:
             self.get_logger().info(f'h2h -> {tac.state} {tac.info}')
+        # added (h2h_cross): a thing that moves sideways. Where it will be when the ego gets to it is blocked
+        # in the obstacle grid as well, from where it is now up to there (the ego's time to it + 0.2 s, at
+        # its sideways speed, not through the walls), so the detour goes behind it. Bag run_1205_195528,
+        # T 138.3-139.4: a box crossing the straight from right to left at 1-1.7 m/s, the plan around where
+        # it was at each step went left with it, the car too, and they met 0.65 m left of the raceline.
+        # On the raceline the car would have passed 0.3 m behind it. What the scan shows of it stays.
+        self.h2h_extra = None
+        if self.get_parameter('h2h_cross').value:
+            pts = []
+            sx, sy, syaw = self.h2h_scan_pose
+            for tr in self.h2h_tracker.tracks:
+                if not tr.crossing or not len(tr.beams) or int(tr.beams.max()) >= len(ranges):
+                    continue
+                gap = float(frame.wrap(tr.s - s_e))
+                if not -0.5 < gap < 12.0:
+                    continue
+                i = int(tr.s / frame.ds) % frame.n
+                room = (frame.w_left[i] - 0.1 - tr.d) if tr.vdf > 0.0 else (frame.w_right[i] - 0.1 + tr.d)
+                t_arr = float(np.clip((gap - 0.3) / max(v, 1.0), 0.0, 1.5)) + 0.2
+                reach = float(np.clip(abs(tr.vdf) * t_arr, 0.0, max(room, 0.0)))
+                if reach < 0.05:
+                    continue
+                rb, ab = ranges[tr.beams], syaw + angles[tr.beams]
+                bx = sx + self.lidar_offset * np.cos(syaw) + rb * np.cos(ab)
+                by = sy + self.lidar_offset * np.sin(syaw) + rb * np.sin(ab)
+                step = np.arange(0.05, reach + 1e-9, 0.05) * np.sign(tr.vdf)
+                pts.append(np.c_[(bx[:, None] - step[None, :] * np.sin(frame.wps[i, 2])).ravel(),
+                                 (by[:, None] + step[None, :] * np.cos(frame.wps[i, 2])).ravel()])
+            if pts:
+                self.h2h_extra = np.concatenate(pts)
         # The scan is older than the pose (up to 0.09 s with the car's 15 Hz laser: 0.35 m at
         # 4 m/s), and everything below draws it from the newest pose. Uncorrected, every wall the
         # car drives towards is drawn that much closer than it is: the car slowed for corners
@@ -2669,7 +2887,19 @@ class MPPI(Node):
             # a shifted line has its own bends (where it leaves and rejoins the raceline): give it
             # its own corner speeds, and never more than the raceline's at the same place. With the
             # raceline's speeds copied over, the car arrived at a bend on the passing line too fast.
-            v_line = lines_lib.speed_profile(wps[:, :2], **self.h2h_limits) * self.h2h_speed_scale
+            xy_p = wps[:, :2]
+            if self.get_parameter('h2h_pass_profile_fix').value and isinstance(o, np.ndarray):
+                # added: ... but not for the bend BEHIND the car. The line starts at the car's own offset and
+                # joins the raceline behind it: a bend of 0.2 1/m half a meter behind a car that is 0.15 m off
+                # the raceline, 4.5 m/s there, and with the acceleration limit forward from it 5.0-5.5 m/s for
+                # the next 2 m where the raceline has 7.3-7.6 (run_1206_174056, T 1336-1338: a pass on the
+                # straight driven at 5.5-6 m/s, given up as "not getting alongside"). For the speeds the line
+                # behind the car keeps the car's offset.
+                ah = frame.wrap(np.arange(frame.n) * frame.ds - s_e)
+                o_p = np.where((ah < 0.0) & (ah > -20.0), o[int(s_e / frame.ds) % frame.n], o)
+                xy_p = np.c_[self.waypoints[:, 0] - o_p * np.sin(self.waypoints[:, 2]),
+                             self.waypoints[:, 1] + o_p * np.cos(self.waypoints[:, 2])]
+            v_line = lines_lib.speed_profile(xy_p, **self.h2h_limits) * self.h2h_speed_scale
             wps[:, 3] = np.minimum(wps[:, 3], np.clip(v_line, 0.0, cfg.MAX_SPEED))
         if self.h2h_log is not None:
             tr = tac.target

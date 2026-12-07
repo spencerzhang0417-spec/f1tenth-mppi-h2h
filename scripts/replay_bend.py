@@ -212,6 +212,10 @@ def main():
     ap.add_argument('--out', default='', help='npz with every replayed plan')
     ap.add_argument('--why', action='store_true', help='for the plans that are not free: which rule they break')
     ap.add_argument('--quiet', action='store_true')
+    ap.add_argument('--pose-npz', default='', metavar='FILE:BLEND',
+                    help='the poses of another pose fusion instead of the logged ones: F_t, F_rec, F_P, blends of an npz\n'
+                         '(the fused poses of the bag, each with the pose a PoseFuser with that blend_yaw gives then).\n'
+                         'The car drove what it drove: this only shows what the planner would have seen and planned')
     ap.add_argument('--window', default='', metavar='T0,T1', help='only the steps between these unix times')
     ap.add_argument('--dump', default='', metavar='T,T,...:FILE', help='the grid and the plan of the steps nearest these unix times, as a pickle')
     a = ap.parse_args()
@@ -309,6 +313,12 @@ def main():
     dump_t = [float(q) for q in a.dump.rsplit(':', 1)[0].split(',')] if a.dump else []
     dump_j = {int(np.argmin(np.abs(b['t'] - q))) for q in dump_t}
     dumped = []
+    alt = None
+    if a.pose_npz:
+        zf, zb = a.pose_npz.rsplit(':', 1)
+        Zp = np.load(zf)
+        alt = (Zp['F_t'], Zp['F_rec'], Zp['F_P'][int(np.argmin(np.abs(Zp['blends'] - float(zb))))])
+        n_alt, d_alt = 0, []
     for j in range(len(b['t'])):
         if not okrow[j]:
             continue
@@ -317,6 +327,16 @@ def main():
         k = hi[j]
         px, py, yaw, v = b['x'][j], b['y'][j], b['yaw'][j], b['v'][j]
         t_pose, dt_trk = h['t'][k], h['dt_trk'][k]
+        if alt is not None:
+            # the recorded fused pose this step ran on: the one within 0.2 s that is where the log says
+            lo_, hi_ = np.searchsorted(alt[0], [t_pose - 0.2, t_pose + 0.2])
+            if hi_ > lo_:
+                dd = np.hypot(alt[1][lo_:hi_, 0] - px, alt[1][lo_:hi_, 1] - py)
+                q = lo_ + int(np.argmin(dd))
+                if dd.min() < 0.05 and np.isfinite(alt[2][q]).all():
+                    d_alt.append(np.degrees(np.arctan2(np.sin(alt[2][q, 2] - yaw), np.cos(alt[2][q, 2] - yaw))))
+                    px, py, yaw = (float(u) for u in alt[2][q])
+                    n_alt += 1
         if pose_buf and t_pose - pose_buf[-1][0] > 1.0:
             pose_buf, scan_pose = [], None      # a gap in the log (the node was restarted or stood): start over
         pose_buf.append((t_pose, px, py, yaw))
@@ -380,6 +400,9 @@ def main():
         why.append(why_not_free(M, path, o_path, obs, cfg, opts, px, py, yaw, v, need) if a.why else None)
         plans.append(o_path)
 
+    if alt is not None:
+        print(f'poses from {a.pose_npz}: {n_alt} of {len(R["i"])} steps; heading against the logged one: rms '
+              f'{np.sqrt(np.mean(np.square(d_alt))) if d_alt else np.nan:.2f} deg, max {np.max(np.abs(d_alt)) if d_alt else np.nan:.1f} deg')
     if a.dump:
         import pickle
         pickle.dump(dumped, open(a.dump.rsplit(':', 1)[1], 'wb'))

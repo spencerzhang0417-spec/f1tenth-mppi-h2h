@@ -126,6 +126,9 @@ class Track:
         self.vf = self.af = 0.0   # vs smoothed over ~0.3 s [m/s], and how fast that changes [m/s^2]
         self.travel = 0.0         # [m] forward along the track since it was confirmed (net)
         self.placed = False       # confirmed, and s is that of the scan before
+        self.vdf = 0.0            # vd smoothed over ~0.2 s [m/s]
+        self.d0 = None            # its offset when it was seen the second time
+        self.crossing = False     # it moves sideways (OpponentTracker.cross_speed)
 
     def predict(self, t, accel_std):
         dt = max(t - self.t, 0.0)
@@ -154,7 +157,8 @@ class Track:
 class OpponentTracker:
     def __init__(self, frame, wall_margin=0.25, max_range=6.0, cluster_gap=0.3, min_points=3,
                  max_extent=0.9, depth=0.2, gate=0.8, accel_std=4.0, meas_std=0.08,
-                 confirm_hits=5, coast_time=0.6, moving_speed=0.4, center_ahead=0.0, moving_travel=0.0):
+                 confirm_hits=5, coast_time=0.6, moving_speed=0.4, center_ahead=0.0, moving_travel=0.0,
+                 cross_speed=0.0, cross_travel=0.25):
         self.frame = frame
         self.wall_margin, self.max_range = wall_margin, max_range
         self.cluster_gap, self.min_points, self.max_extent = cluster_gap, min_points, max_extent
@@ -173,6 +177,13 @@ class OpponentTracker:
         # (race3_0002-0005 replayed, scans with a false moving car ahead while driving: 11-25 % by speed
         # alone, 1.4-7 % with 0.8 m; a real car is recognised 0.3-0.5 s later.)
         self.moving_travel = moving_travel
+        # A thing that is not a moving car (it does not get anywhere ALONG the track) may still move
+        # ACROSS it: a box pushed over the track, a car that rolls sideways. `crossing`: seen 4 times,
+        # sideways speed (smoothed over 0.2 s) above cross_speed, and cross_travel m to that side since
+        # its second scan. 0 = off. (Bag run_1205_195528, T 138.8-139.4: a box crossing at 1-1.7 m/s
+        # with -1.5..+0.5 m/s of noise along the track was a standing obstacle; its sideways speed was
+        # right, +1.2..+2.2 m/s, from its third scan on.)
+        self.cross_speed, self.cross_travel = cross_speed, cross_travel
         self.tracks = []
         self.t_scan = None
 
@@ -254,6 +265,13 @@ class OpponentTracker:
             # hysteresis, so a car at about the threshold does not flip between car and obstacle
             tr.moving = tr.vs > (0.6 if tr.moving else 1.0) * self.moving_speed \
                 and (tr.moving or tr.travel >= self.moving_travel)
+            tr.vdf += dt / (0.2 + dt) * (tr.vd - tr.vdf)
+            if tr.d0 is None and tr.hits >= 2:
+                tr.d0 = tr.d
+            side = 0.0 if tr.d0 is None else tr.d - tr.d0
+            tr.crossing = bool(self.cross_speed > 0.0 and not tr.moving and tr.hits >= 4
+                               and abs(tr.vdf) > (0.6 if tr.crossing else 1.0) * self.cross_speed
+                               and side * tr.vdf > 0.0 and abs(side) >= self.cross_travel)
         return self.confirmed()
 
     def confirmed(self):
@@ -319,8 +337,65 @@ class Tactician:
                  pass_look=3.5, pass_path_kappa=0.35, beside_sep=0.36, drop_dv=0.5, drop_rate=1.2,
                  pass_wait=3.0, beside_gap=0.2, a_lat=4.3, grip_use=0.0, pass_dv=0.8,
                  kappa_inside=0.6, kappa_steer=0.75, slow_pace=0.5, pace_accel=0.8,
-                 dive_out=0.0, dive_kappa=0.6, dive_gap=2.5, dive_look=3.0, dive_dv=1.0):
+                 dive_out=0.0, dive_kappa=0.6, dive_gap=2.5, dive_look=3.0, dive_dv=1.0,
+                 look_far=0.0, brake_decel=0.0, dv_same_place=False, soft_margin=0.0,
+                 finish_slack=0.85, finish_gap=-0.3, keep_inside=False, drop_max=1.5, pace_now=False,
+                 clear_side=0.0, gap_law=True, pass_blend=1.0):
         self.f = frame
+        # Added 2026-12-06 (bag run_1205_215003: 93 s behind cars the ego alone is 0.4+ m/s faster than on
+        # 63-88 % of that way, one pass):
+        #   dv_same_place: the speed difference a pass needs (min_dv) on ONE stretch, the 6 m ahead of the
+        #     other car: what the raceline allows there against what that car drives there. It was the
+        #     raceline's speed where the EGO is against the other car's where IT is, 2-4 m further on: out
+        #     of a corner that car is on the faster stretch already and the difference came out negative
+        #     (52 x "too slow": dv median +0.1 m/s, below 0 in 44 %), just where a pass begins.
+        #   soft_margin [m/s] (0 = always): the cap "own speed + follow_step" only where the gap and the
+        #     braking laws are within this of the ego's speed, i.e. about to slow it. It was in force in
+        #     60 % of the FOLLOW steps, with the car ahead pulling away: 51 % of the time before the hairpin
+        #     the ego was the slower one, and it came onto the straight at 4.2 m/s where it drives 6.7.
+        self.dv_same_place, self.soft_margin = bool(dv_same_place), float(soft_margin)
+        #   finish_slack, finish_gap: see _can_finish. A pass starts only if the ego can be past the car
+        #     (finish_gap m, centre to centre; -0.3 = its nose 0.3 m in front) within finish_slack x the
+        #     time the open stretch lasts.
+        self.finish_slack, self.finish_gap = float(finish_slack), float(finish_gap)
+        # Added 2026-12-06 (bag run_1206_121644: 81 s in the corners with a car within 4 m ahead, the ego at
+        # 2.4 m/s behind cars at 2.2; twice braked to 0-0.5 m/s 1.2 m beside a car at 1.5 m/s):
+        #   keep_inside: next to a car before a bend, on the INSIDE of that bend: keep the place (no cap),
+        #     whatever that car loses in corners and however far the ego is back. (It was: only within
+        #     0.3-0.8 m of level and behind a car known to be slow in corners; else "drop back behind it".)
+        #   drop_max [m/s]: dropping back behind a car before a bend, at most this much slower than it
+        #     (1.5: behind a car at 1.5 m/s that is a stop).
+        #   pace_now: a car whose pace is not known yet (it never held its speed for 0.3 s; a new track)
+        #     is as fast as it drives now -- unless it is speeding up from under 1.5 m/s (the standing
+        #     start the first rule is for). It was taken for a car as fast as the raceline: "too slow
+        #     (dv 0.0)" in 47 of the 90 times a pass was refused for the speed difference.
+        #   clear_side [m] (0 = off): a car ahead that is this far to the side of the raceline AND of the
+        #     ego, and not coming back, is not a car to follow or pass: the ego drives its line past it
+        #     (the car stays in MPPI's cost). 35 % of those 81 s the car ahead was 0.7+ m to the side.
+        self.keep_inside, self.drop_max = bool(keep_inside), float(drop_max)
+        self.pace_now, self.clear_side = bool(pace_now), float(clear_side)
+        #   gap_law (False = off): FOLLOW keeps a gap behind the car ahead, follow_gap + follow_time x speed,
+        #     with v_o + follow_gain x (gap - that). Off, only the braking law caps the speed: the ego comes up
+        #     to the car's tail as fast as it can still brake to that car's speed, and stays there at its speed.
+        self.gap_law = bool(gap_law)
+        #   pass_blend: the passing line leaves and rejoins the raceline over this many times the length it
+        #     had (1.8 m and 3 m x max(1, v / 4)). At 6 m/s that is 0.7 m sideways within 2.7 m: a bend of
+        #     ~0.6 1/m, and the line's own speed profile (mppi_node, h2h_limits) answers with 5.4-5.7 m/s on a
+        #     straight the raceline takes at 7.4-8.2 (run_1206_174056, T 1336-1338: a pass from 6.7 m back at
+        #     5.5-6 m/s behind a car at 3.5-5.3, given up as "not getting alongside").
+        self.pass_blend = float(pass_blend)
+        # Added 2026-12-05 (bag run_1205_210609, T 294.5-295.7: a car at 3.5 m/s on the straight, the ego at
+        # 7.2; tracked from 6.5 m, looked at from 4 m (`look`), FOLLOW at 3.6 m, PASS at 3.0 m with 1.8 m of
+        # room on the left -- 0.65 s before its tail, where pulling out takes 1.5 s; hit at 3 m/s).
+        #   look_far [m] (0 = look): a car is the target from this far. Beyond `look` only two things are
+        #     done about it: a pass is decided (and started, so the ego is out from behind it in time), and
+        #     the speed is capped where braking needs it (no following gap, no cap on its acceleration).
+        #   brake_decel [m/s^2] (0 = the first law): the ego may close in at v_o + sqrt(2 a free), the speed
+        #     DIFFERENCE it can still brake off in the gap. The first law, sqrt(v_o^2 + 2 a free) with
+        #     follow_decel 1.0, takes the car ahead for a wall that stands at its speed: behind a 3.5 m/s car
+        #     the ego at 7.2 was to slow down from 9 m back, and a car that has lost its speed difference 9 m
+        #     behind another does not pass it. With 2.5: from about 5 m, and only while in line behind it.
+        self.look_far, self.brake_decel = max(float(look_far), float(look)), float(brake_decel)
         self.lat_sep, self.min_lat_sep, self.wall_margin = lat_sep, min_lat_sep, wall_margin
         self.pass_kappa, self.min_dv, self.look = pass_kappa, min_dv, look
         self.follow_gap, self.follow_time, self.follow_gain = follow_gap, follow_time, follow_gain
@@ -412,11 +487,25 @@ class Tactician:
                 continue
             gap = float(f.wrap(tr.s - s_e))
             lo = -3.0 if (self.state == self.PASS and tr is self.target) else -0.3
-            if lo < gap < self.look and gap < best_gap:
+            if self.clear_side > 0.0 and gap > 0.3 and not (self.state == self.PASS and tr is self.target):
+                # ... only a car that has been out there for 0.5 s, is not moving sideways (|vd| < 0.3 m/s,
+                # either way) and is not braking hard (> -1.5 m/s^2). Bag run_1206_164507, T 803: the car
+                # ahead went for the wall, 0.7 m sideways in 0.36 s while slowing from 2.8 to 1.5 m/s; it
+                # was "off the line", the follow cap (1.8 m/s) was dropped, the ego accelerated to 3.8 m/s
+                # and met it 1.8 s later as it came back.
+                if abs(tr.d) >= self.clear_side and abs(tr.d - d_e) >= self.clear_side \
+                        and abs(getattr(tr, 'vdf', tr.vd)) < 0.3 and getattr(tr, 'af', 0.0) > -1.5:
+                    if getattr(tr, 'clear_t0', None) is None:
+                        tr.clear_t0 = t
+                    if t - tr.clear_t0 >= 0.5:
+                        continue
+                else:
+                    tr.clear_t0 = None
+            if lo < gap < self.look_far and gap < best_gap:
                 best, best_gap = tr, gap
         if self.state == self.PASS and self.target is not None and self.target in tracks:
             g = float(f.wrap(self.target.s - s_e))
-            if -3.0 < g < self.look:
+            if -3.0 < g < self.look_far:
                 best, best_gap = self.target, g  # finish the pass that is running
         self.cap_last = self.v_cap   # of the step before
         self.v_cap = np.inf
@@ -452,6 +541,9 @@ class Tactician:
             elif self.t_steady > 0.0 or r > self.pace:
                 self.pace += dt / (2.0 + dt) * (r - self.pace)
         pace = 1.0 if self.pace is None else self.pace
+        if self.pace is None and self.pace_now and best is not None \
+                and not (getattr(best, 'af', 0.0) >= self.pace_accel and best.vs < 1.5):
+            pace = float(np.clip(self.vo_f / max(f.wps[int(best.s / f.ds) % f.n, 3], 0.5), 0.3, 1.2))
         if best is not None and self.sb_model is not None:
             io = int(best.s / f.ds) % f.n
             if abs(self.sb_model['d_def'][io]) > 0.3 and abs(best.d - self.sb_model['d_def'][io]) < 0.3:
@@ -473,7 +565,10 @@ class Tactician:
         # what the other car will drive on the stretch ahead of it: as fast, relative to the
         # raceline's speeds, as it is now. Out of a corner it is still accelerating: a pass planned
         # against its corner-exit speed ran out of straight (0.4 m/s of closing where 1.2 was planned)
-        v_o = max(self.vo_f, pace * float(np.mean(f.wps[f.window(tr.s, tr.s + 6.0), 3])))
+        v_line_o = float(np.mean(f.wps[f.window(tr.s, tr.s + 6.0), 3]))
+        v_o = max(self.vo_f, pace * v_line_o)
+        if self.dv_same_place:
+            v_free = v_line_o     # where the pass happens: the stretch that car is on
         dv = v_free - v_o
         need = self.min_lat_sep + 0.5 * CAR_WIDTH + self.wall_margin  # opponent center -> wall
 
@@ -544,7 +639,7 @@ class Tactician:
                 if t - self.t_pass > self.pass_timeout or (t_b > self.max_pass_time + 1.0 and not beside_now):
                     why = f'not getting alongside (dv {dv:.1f} m/s)'
                 elif win is not None and gap >= self.overlap_gap and not standby \
-                        and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, 1.0, t_out):
+                        and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, max(1.0, self.finish_slack / 0.85), t_out):
                     why = 'cannot finish before the room ends'
                 elif win is None:
                     other = self._open_stretch(tr, -self.side, s_a, span, need,
@@ -553,7 +648,7 @@ class Tactician:
                     # from half a meter out, 0.9 m behind it, ended on its rear bumper)
                     if gap >= self.overlap_gap + 0.4 and other is not None and not self.switched \
                             and abs(d_e - tr.d) < 0.2 \
-                            and self._can_finish(other, gap, t_a, v_e, v_o, v_free, 0.85, t_out):
+                            and self._can_finish(other, gap, t_a, v_e, v_o, v_free, self.finish_slack, t_out):
                         # (once per pass: left, right, left again is a pass that goes nowhere)
                         self.switched = True
                         # still behind it: cross to the side that is open where the pass will happen
@@ -582,10 +677,10 @@ class Tactician:
                 if not self.changed:
                     self.info = f'gap {gap:+.1f} m'
                 if gap >= self.overlap_gap and not standby \
-                        and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, 1.0, t_out):
+                        and not self._can_finish(win, gap, t_a, v_e, v_o, v_free, max(1.0, self.finish_slack / 0.85), t_out):
                     # (also in the first moments of a pass, when it is not given up yet)
                     self.v_cap = min(self.v_cap, self.vo_f + float(np.sqrt(
-                        2.0 * self.follow_decel * max(gap - self.overlap_gap - 0.1, 0.0))))
+                        2.0 * (self.brake_decel or self.follow_decel) * max(gap - self.overlap_gap - 0.1, 0.0))))
                 if gap > 0.0 and abs(d_e - tr.d) < self.beside_sep:
                     # Still in line behind the car (not out to the side yet, or the wall does not
                     # let it): close in only as fast as the ego can brake again in the gap it
@@ -595,8 +690,12 @@ class Tactician:
                     # (the smoothed speed: while the ego pulls out it sees the box from another
                     # side, and the raw estimate of a car driving 1.8 m/s read 0.9 for a moment)
                     v_now = self.vo_f
-                    self.v_cap = min(self.v_cap, float(np.sqrt(
-                        max(v_now, 0.0) ** 2 + 2.0 * self.follow_decel * max(gap - CAR_LENGTH - 0.1, 0.0))))
+                    if self.brake_decel > 0.0:
+                        room = gap - CAR_LENGTH - 0.1 - max(v_e - v_now, 0.0) * self.react_time
+                        self.v_cap = min(self.v_cap, max(v_now, 0.0) + float(np.sqrt(2.0 * self.brake_decel * max(room, 0.0))))
+                    else:
+                        self.v_cap = min(self.v_cap, float(np.sqrt(
+                            max(v_now, 0.0) ** 2 + 2.0 * self.follow_decel * max(gap - CAR_LENGTH - 0.1, 0.0))))
         else:
             # the ego's own path: how much it is turning now, and the bends just ahead. Judged by
             # the speed it will have there while it is still behind the car (the car's, and a bit)
@@ -609,7 +708,7 @@ class Tactician:
             over_p = np.abs(f.kappa[idx_p]) >= lim_p
             kap_path = float(np.max(np.abs(f.kappa[idx_p])[over_p])) if over_p.any() else 0.0
             open_sides = [sd for sd in (1, -1) if wins[sd] is not None]
-            unfinished = [sd for sd in open_sides if not self._can_finish(wins[sd], gap, t_a, v_e, v_o, v_free, 0.85, t_out)]
+            unfinished = [sd for sd in open_sides if not self._can_finish(wins[sd], gap, t_a, v_e, v_o, v_free, self.finish_slack, t_out)]
             open_sides = [sd for sd in open_sides if sd not in unfinished]
             # the side that opens first; if both do, the one that stays open longer (the ego is
             # often later than planned), the inside of the next corner counting 1.5 m more (side
@@ -676,12 +775,26 @@ class Tactician:
             # alone starts braking too late when closing fast: with the car's 0.3 s of delay the
             # ego arrived 1 m/s too fast, swerved around the opponent and stopped at the wall
             free = gap_b - self.follow_gap - max(v_e - v_o, 0.0) * self.react_time
-            v_brk = np.sqrt(max(v_o, 0.0) ** 2 + 2.0 * self.follow_decel * max(free, 0.0))
+            if self.brake_decel > 0.0:
+                v_brk = max(v_o, 0.0) + np.sqrt(2.0 * self.brake_decel * max(free, 0.0))
+            else:
+                v_brk = np.sqrt(max(v_o, 0.0) ** 2 + 2.0 * self.follow_decel * max(free, 0.0))
             # and never much above the ego's own speed: MPPI accelerates at its limit (+2.5 m/s^2)
             # up to whatever the cap allows, and with 0.3 s of delay it then overshoots a cap that
             # drops as the gap closes (0.7 m/s over it out of a hairpin, then a swerve around the car)
             v_soft = max(v_e, 0.0) + self.follow_step
-            self.v_cap = max(min(v_lin, v_brk, v_soft), 0.0)
+            lim = float(min(v_lin, v_brk)) if self.gap_law else float(v_brk)
+            if self.soft_margin > 0.0:
+                # (no step where it comes into force: from own speed + follow_step up to `lim` over 0.7 m/s)
+                self.v_cap = max(min(lim, v_soft + 2.0 * max(lim - max(v_e, 0.0) - self.soft_margin, 0.0)), 0.0)
+            else:
+                self.v_cap = max(min(lim, v_soft), 0.0)
+            if gap >= self.look:
+                self.v_cap = max(float(v_brk), 0.0)    # far behind it: only what braking needs
+            if self.drop_max < 1.5:
+                # (drop_max) too close behind it: at most drop_max slower than it, not down to a crawl. The gap
+                # law alone asks for v_o - 1.5 x the missing gap: 0.3 m/s behind a car at 1.3 that is 0.6 m ahead.
+                self.v_cap = max(self.v_cap, max(v_o, 0.0) - self.drop_max)
             if not (abs(d_e - tr.d) > self.beside_sep and gap_b < want):
                 self.keep = None
             if abs(d_e - tr.d) > self.beside_sep and gap_b < want:
@@ -718,15 +831,16 @@ class Tactician:
                 # "kept the place" at that speed next to a car that was turning in: contact.)
                 if self.keep is None:
                     cs = self.cs_use or 1.0
-                    self.keep = bool(len(bend) and cs >= 1.15 and gap <= float(np.clip(0.3 + 1.5 * (cs - 1.0), 0.3, 0.8))
-                                     and np.sign(f.kappa[idx_b[bend[0]]]) == np.sign(d_e - tr.d))
+                    inside = bool(len(bend) and np.sign(f.kappa[idx_b[bend[0]]]) == np.sign(d_e - tr.d))
+                    self.keep = inside and (self.keep_inside or bool(
+                        cs >= 1.15 and gap <= float(np.clip(0.3 + 1.5 * (cs - 1.0), 0.3, 0.8))))
                 if self.keep:
                     self.v_cap = np.inf
                 elif len(bend):
                     t_bend = max((bend[0] * f.ds - 3.0) / max(tr.vs, 1.0), 0.3)
                     dv_need = (want + CAR_LENGTH + 0.2 - gap) / t_bend
                     if dv_need > self.drop_dv:
-                        self.v_cap = max(min(tr.vs - min(dv_need, 1.5), self.v_cap),
+                        self.v_cap = max(min(tr.vs - min(dv_need, self.drop_max), self.v_cap),
                                          min(last, v_e) - max(self.follow_decel, 2.0) * dt, 0.0)
 
     def _switchback(self, s_e, d_e, v_e, tr, gap, t):
@@ -1497,7 +1611,7 @@ class Tactician:
             return False
         delay, _, run, inside_end = win
         t_end = t_a + (delay + run - 0.6) / max(v_o, 0.3)          # the opponent at the end of the run
-        g_ok = self.claim_gap - 0.05 if inside_end else -0.3
+        g_ok = self.claim_gap - 0.05 if inside_end else self.finish_gap
         return t_out + self._time_to_gain(gap - g_ok, v_e, v_o, v_free) <= slack * t_end
 
     def _why_closed(self, tr, side, s_from, span, need, kap_max):
@@ -1545,7 +1659,7 @@ class Tactician:
             return np.zeros(len(s_ref))
         tr = self.target
         g = self.f.wrap(np.asarray(s_ref) - (tr.s + tr.vs * np.asarray(t_ref)))
-        k = max(1.0, v / 4.0)      # the blends as long in time at any speed (they were made at 4 m/s)
+        k = max(1.0, v / 4.0) * self.pass_blend   # the blends as long in time at any speed (they were made at 4 m/s)
         w = np.where(g < 0.0, _smoothstep((g + 1.2 + 1.8 * k) / (1.8 * k)), 1.0 - _smoothstep((g - 1.6) / (3.0 * k)))
         return self.clamp(w * self.d_pass, (np.asarray(s_ref) / self.f.ds).astype(int) % self.f.n)
 
@@ -1611,7 +1725,13 @@ def predict_opponents(frame, tracks, times, k_max, far=1e6, hold=None, margin=0.
     times = np.asarray(times, dtype=float)
     for k, tr in enumerate(tracks[:k_max]):
         # it keeps moving sideways for a moment (a defender crossing the track), not for the whole second
-        if hold and id(tr) in hold:
+        if getattr(tr, 'crossing', False):
+            # it keeps moving sideways for the whole horizon, up to the wall; along the track only what is
+            # more than the noise of a thing that crosses
+            i = int(tr.s / frame.ds) % frame.n
+            d = np.clip(tr.d + tr.vdf * times, -(frame.w_right[i] - 0.1), frame.w_left[i] - 0.1)
+            x, y, yaw = frame.pose(tr.s + (tr.vf if abs(tr.vf) > 0.5 else 0.0) * times, d)
+        elif hold and id(tr) in hold:
             x, y, yaw = frame.pose(tr.s + tr.vs * times, tr.d + hold[id(tr)])
         else:
             x, y, yaw = frame.pose(tr.s + tr.vs * times, tr.d + tr.vd * np.minimum(times, 0.5))

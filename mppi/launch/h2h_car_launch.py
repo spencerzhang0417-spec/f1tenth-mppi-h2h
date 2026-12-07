@@ -67,6 +67,8 @@ ARGUMENTS = [
     ('v_max', '3.0', '[m/s] top speed'),
     ('a_lat', '3.7', '[m/s^2] cornering (0.8 x the limit measured in steady circles, 4.5-4.9)'),
     ('a_lon', '2.53', '[m/s^2] accelerating / braking'),
+    ('fusion_params', '', 'json of pose_fusion_node parameters over FUSION_NODE, e.g. \'{"blend_yaw": 0.5}\': take half of '
+                          'each heading correction of the particle filter (the gyro in between); default: all of it'),
     ('a_lat_zones', '', "stretches with their own cornering limit: 'S0-S1:A_LAT,...' [m along the raceline, m/s^2], "
                         "e.g. '51.5-61.2:2.8' (final_track: the three corners before the last hairpin). '' = none"),
     ('defender_slow', '1.3', 'role:=defender: this many times slower through corners than a_lat gives'),
@@ -128,6 +130,64 @@ H2H_CAR = {
     # NOT driven on the car yet
     'obstacle_wall_margin': 0.45,
     'h2h_wall_margin': 0.45,
+    # 2026-12-05, NOT driven on the car yet (each can be switched off in params:=):
+    #   scan_yaw_fix: every scan turned until its walls lie on the map's (the pose's heading is off by 2-3 deg
+    #     rms at speed; a standing box 5-9 m ahead was drawn 0.3-0.6 m to the side, run_1205_200613 T 277)
+    #   h2h_cross: where a thing that moves sideways will be when the ego gets there is blocked too
+    #     (run_1205_195528 T 139: the detour followed a box that crossed the straight)
+    #   h2h_range 10 (6): things are tracked as far as the detour planner looks
+    'scan_yaw_fix': True,
+    'h2h_cross': True,
+    'h2h_range': 10.0,
+    #   h2h_look_far 10: a pass is decided and started from as far as the car ahead is tracked (was 4 m: the
+    #     car is out of the obstacle grid from the moment it is tracked, and nothing was done about it until then)
+    #   h2h_brake_decel 2.5: behind a car the ego brakes where the speed difference needs it at 2.5 m/s^2
+    #   brake_direct: the caps on the speed act on the speed command at once
+    #   (run_1205_210609 T 295: 7.2 m/s into the tail of a car at 3.5 on the straight)
+    'h2h_look_far': 10.0,
+    'h2h_brake_decel': 2.5,
+    'brake_direct': True,
+    # 2026-12-06: ... and on the raceline's own reference speed (the car was 2.5 m/s over it before it braked)
+    'brake_direct_ref': True,
+    # 2026-12-06, NOT driven yet (run_1205_215003: 93 s behind cars the ego is faster than, one pass):
+    #   h2h_dv_same_place: is the ego faster? -- on the stretch the other car is on, not each where it is
+    #   h2h_soft_margin 1.0: behind a car the acceleration is limited only where the gap is about to slow the ego
+    'h2h_dv_same_place': True,
+    'h2h_soft_margin': 1.0,
+    # 2026-12-06, NOT driven yet: more attack in the corners (run_1206_121644: 81 s in the corners behind
+    # cars at 2.2 m/s, twice braked to a stop 1.2 m beside one):
+    #   h2h_keep_inside: beside a car on the inside of the next bend, the ego keeps its place
+    #   h2h_drop_max 0.5 (1.5): dropping back behind a car, at most this much slower than it
+    #   h2h_pace_now: a car of unknown pace is as fast as it drives now (was: as fast as the raceline)
+    #   h2h_clear_side 0.8: a car 0.8+ m to the side of the raceline and of the ego is not followed
+    #   h2h_grip_use 0.7 (0): next to a slow car the ego may be side by side on more curvature
+    #     (h2h.Tactician._kappa_limits; its own note: a pass given up into a corner once ended at the wall)
+    # 2026-12-06, NOT driven yet: less braking for things close to the car (run_1206_123019: 19 times below
+    # 60 % of its own speed, 23 s). bend_v_min 2.5: floor of the detour-curve limit; narrow_speed 2.5 (1.5):
+    # speed at a narrow gap on the plan; slow_min_factor 0.5 (0.3): lowest factor for a thing 0.3 m ahead
+    # 2026-12-06, a test: does the car accelerate / brake harder than 3.3 m/s^2 when asked to? (a_lon 4.0 comes
+    # from ~/setup_ros2.bash h2h)
+    'accel_max': 4.5,
+    'accel_min': -4.5,
+    'bend_v_min': 2.5,
+    'narrow_speed': 2.5,
+    'slow_min_factor': 0.5,
+    # FOLLOW keeps its gap again (False = only "can still brake" caps the speed: tried on the bench only)
+    'h2h_gap_law': True,
+    # 2026-12-06, NOT driven yet: from a standstill the first commands are full acceleration and at least 1 m/s
+    'launch_speed': 1.0,
+    # 2026-12-06: no more 0.25-0.37 s control steps every ~43 s from the garbage collector's full pass
+    'gc_freeze': True,
+    # 2026-12-06, NOT driven yet: the passing line's speeds without the bend behind the car (a pass on the
+    # straight was driven at 5.5-6 m/s where the raceline has 7.3-8.2)
+    'h2h_pass_profile_fix': True,
+    # 2026-12-06, NOT driven yet: behind a car the detour plan's curve limit does not cap the speed
+    'h2h_follow_no_bend_cap': True,
+    'h2h_keep_inside': True,
+    'h2h_drop_max': 0.5,
+    'h2h_pace_now': True,
+    'h2h_clear_side': 0.8,
+    'h2h_grip_use': 0.7,
     # steering limit: what the servo has. vesc.yaml (gain -1.05, offset 0.54, servo 0.10..0.94, 0.02
     # inside the travel measured on a stand, 2026-11-30) allows +0.419 rad (left) .. -0.381 (right);
     # the driver clips anything beyond that (it logs each one). NOT driven yet beyond +-0.34: at
@@ -295,7 +355,8 @@ def car_nodes(a, remappings=None, extra=None, fusion_extra=None):
     nodes = []
     if str(a['fused_pose']).lower() == 'true':
         nodes.append(Node(package='mppi', executable='pose_fusion_node.py', output='screen',
-                          parameters=[dict(FUSION_NODE, **(fusion_extra or {}))], remappings=remappings or []))
+                          parameters=[{**FUSION_NODE, **json.loads(str(a.get('fusion_params', '') or '{}')),
+                                       **(fusion_extra or {})}], remappings=remappings or []))
     nodes.append(Node(package='mppi', executable='mppi_node.py', output='screen',
                       parameters=[p], remappings=remappings or []))
     return nodes

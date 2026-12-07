@@ -21,7 +21,9 @@ rate by 3.0 deg (the particle filter's own noise is ~2 deg).
               controller's model moves and the one the simulator gives it
   pf_timeout  [s] no pose is published while the newest particle-filter pose is older than this
               (0 = off): dead reckoning alone drifts, and the controller would not notice
-  The gyro bias is measured whenever the car stands still.
+  blend_yaw   fraction of each particle-filter HEADING correction that is taken (< 0 = `blend`): see
+              PoseFuser. yaw_snap [rad]: a larger correction is taken in full
+  The gyro bias is measured whenever the car stands still and the gyro is quiet (GyroBias).
 All times are this node's receive times: the particle filter's stamps are its publish time and
 say nothing about the age of the pose.
 """
@@ -34,7 +36,7 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Imu
 
-from pose_fusion import PoseFuser
+from pose_fusion import GyroBias, PoseFuser
 
 
 class PoseFusion(Node):
@@ -48,13 +50,17 @@ class PoseFusion(Node):
         self.declare_parameter('lever', 0.27)
         self.declare_parameter('gyro_scale', math.pi / 180.0)
         self.declare_parameter('blend', 1.0)  # < 1: take only this fraction of each correction
+        self.declare_parameter('blend_yaw', -1.0)
+        self.declare_parameter('yaw_snap', 0.35)
         self.declare_parameter('rate', 50.0)  # [Hz] poses published per second at most
         self.declare_parameter('out_lever', -1.0)
         self.declare_parameter('pf_timeout', 0.0)
         gp = lambda k: self.get_parameter(k).value
-        self.fuser = PoseFuser(lag=float(gp('lag')), lever=float(gp('lever')), blend=float(gp('blend')))
+        blend_yaw = float(gp('blend_yaw'))
+        self.fuser = PoseFuser(lag=float(gp('lag')), lever=float(gp('lever')), blend=float(gp('blend')),
+                               blend_yaw=blend_yaw if blend_yaw >= 0.0 else None, yaw_snap=float(gp('yaw_snap')))
         self.scale = float(gp('gyro_scale'))
-        self.v, self.bias, self.n_still = 0.0, 0.0, 0
+        self.v, self.gyro_bias = 0.0, GyroBias()
         self.n_pose, self.corr2, self.last_log = 0, 0.0, 0.0
         self.period, self.last_pub = 1.0 / float(gp('rate')), -1e9
         out_lever = float(gp('out_lever'))
@@ -76,15 +82,9 @@ class PoseFusion(Node):
         self.v = msg.twist.twist.linear.x
 
     def imu_cb(self, msg):
-        raw = msg.angular_velocity.z
-        if abs(self.v) < 0.02:  # standing: whatever the gyro shows is its bias
-            self.n_still += 1
-            if self.n_still > 25:
-                self.bias += 0.02 * (raw - self.bias)
-        else:
-            self.n_still = 0
         t = self.now()
-        w = self.scale * (raw - self.bias)
+        w = self.scale * msg.angular_velocity.z
+        w -= self.gyro_bias.update(t, w, abs(self.v) < 0.02)
         self.fuser.add_motion(t, self.v, w)
         if t - self.last_pub < self.period - 2e-3:
             return
@@ -125,7 +125,8 @@ class PoseFusion(Node):
         if t - self.last_log > 5.0 and self.n_pose > 1:
             self.get_logger().info(
                 f'correction per particle-filter pose {100 * math.sqrt(self.corr2 / self.n_pose):.1f} cm rms '
-                f'over {self.n_pose} poses, gyro bias {self.bias:+.3f}, v {self.v:.2f} m/s')
+                f'over {self.n_pose} poses, gyro bias {math.degrees(self.gyro_bias.bias):+.2f} deg/s '
+                f'(set {self.gyro_bias.n_set} x), v {self.v:.2f} m/s')
             self.last_log, self.n_pose, self.corr2 = t, 0, 0.0
 
 

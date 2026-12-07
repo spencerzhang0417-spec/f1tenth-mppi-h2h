@@ -53,6 +53,10 @@ class Plant:
     def step(self, dt, delta, v_cmd):
         p = self.p
         self.ax = float(np.clip(9.7 * (v_cmd - self.vx), -3.3, 3.3))
+        if self.vx < 0.05 and v_cmd < p.get('v_dead', 0.0):
+            # (v_dead) the motor does not turn for a small speed command: on the car a standing start moved
+            # only once the command was 0.5-0.8 m/s (run_1206_131441)
+            self.ax = 0.0
         de = (p['g_left'] if delta > 0 else p['g_right']) * delta
         if self.vx < 0.8:      # crawling: no slip
             self.vy = 0.0
@@ -100,6 +104,11 @@ def main():
     ap.add_argument('--kick-s', type=float, default=-1.0, help='[m] once per lap at this station (above 4 m/s): a disturbance')
     ap.add_argument('--kick-yaw', type=float, default=0.0, help='[deg/s] added to the yaw rate of the car there')
     ap.add_argument('--kick-vy', type=float, default=0.0, help='[m/s] added to its sideways speed there')
+    ap.add_argument('--hold', type=float, default=0.0, help='[s] the deadman is pressed only after this long (a standing start)')
+    ap.add_argument('--car', default='', metavar='PACE:GAP[:OFFSET[:BRAKE_T]]',
+                    help='another car: it drives PACE x the raceline speeds, starts GAP m ahead of the ego, OFFSET m to the\n'
+                         'side of the raceline (+ = left), and brakes to a stop at 3 m/s^2 from BRAKE_T s on. It is a\n'
+                         '0.58 x 0.31 m body in the scan; it does not react to the ego')
     a = ap.parse_args()
 
     out = pathlib.Path(a.out)
@@ -159,6 +168,35 @@ def main():
     i_start = int(a.start_s / ds) % n_wp
     plant = Plant(plant_p, wps[i_start, 0], wps[i_start, 1], wps[i_start, 2])
 
+    car = None
+    if a.car:
+        q = [float(x) for x in a.car.split(':')]
+        car = dict(pace=q[0], s=(a.start_s + q[1]) % length, d=q[2] if len(q) > 2 else 0.0,
+                   brake_t=q[3] if len(q) > 3 else 1e9, v=0.0, x=0.0, y=0.0, yaw=0.0)
+        car['v'] = car['pace'] * float(wps[int(car['s'] / ds) % n_wp, 3]) if a.hold <= 0.0 else 0.0
+
+    def car_pose():
+        i_ = int(car['s'] / ds) % n_wp
+        car['yaw'] = float(wps[i_, 2])
+        car['x'] = float(wps[i_, 0] - car['d'] * np.sin(car['yaw']))
+        car['y'] = float(wps[i_, 1] + car['d'] * np.cos(car['yaw']))
+
+    def car_ranges(lx, ly, ux, uy):
+        """range of every beam to the other car's body (inf where it misses)"""
+        c_, s_ = np.cos(car['yaw']), np.sin(car['yaw'])
+        cor = [(car['x'] + dx * c_ - dy * s_, car['y'] + dx * s_ + dy * c_)
+               for dx, dy in ((0.29, 0.155), (0.29, -0.155), (-0.29, -0.155), (-0.29, 0.155))]
+        best = np.full(len(ux), np.inf)
+        for (x1, y1), (x2, y2) in zip(cor, cor[1:] + cor[:1]):
+            ex, ey = x2 - x1, y2 - y1
+            den = ux * ey - uy * ex
+            den = np.where(np.abs(den) < 1e-9, 1e-9, den)
+            t_ = ((x1 - lx) * ey - (y1 - ly) * ex) / den
+            w_ = ((x1 - lx) * uy - (y1 - ly) * ux) / den
+            ok_ = (t_ > 0.02) & (w_ >= 0.0) & (w_ <= 1.0)
+            best = np.where(ok_ & (t_ < best), t_, best)
+        return best
+
     ang = -2.356194496154785 + 0.00581718236207962 * np.arange(811)
     rr = np.arange(0.06, 9.0, 0.05).astype(np.float32)
     cos_a, sin_a = np.cos(ang), np.sin(ang)
@@ -174,7 +212,10 @@ def main():
         inside = (r >= 0) & (r < wall.shape[0]) & (c >= 0) & (c < wall.shape[1])
         hit = ~inside | wall[np.clip(r, 0, wall.shape[0] - 1), np.clip(c, 0, wall.shape[1] - 1)]
         first = np.argmax(hit, axis=1)
-        rg = np.where(hit.any(axis=1), rr[first], np.inf) + rng.normal(0.0, 0.01, len(ang))
+        rg = np.where(hit.any(axis=1), rr[first], np.inf)
+        if car is not None:
+            rg = np.minimum(rg, car_ranges(lx, ly, ux.astype(np.float64), uy.astype(np.float64)))
+        rg = rg + rng.normal(0.0, 0.01, len(ang))
         m = LaserScan()
         m.header.frame_id = 'laser'
         m.header.stamp.sec, m.header.stamp.nanosec = int(now), int((now % 1.0) * 1e9)
@@ -226,7 +267,8 @@ def main():
                 break
         return v_c, d_c
 
-    rec, tim = [], []
+    rec, tim, orec = [], [], []
+    b_dead = int(node.get_parameter('deadman_button').value)
     kicks, t_kick = [], 0.0
     crashes = []
     t_sim = t0 = time.time()
@@ -240,7 +282,14 @@ def main():
             h = min(dt, now - t_sim)
             v_c, d_c = cmd_at(t_sim)
             plant.step(h, d_c, v_c)
+            if car is not None and t_sim - t0 >= a.hold:
+                v_t = 0.0 if t_sim - t0 >= car['brake_t'] else car['pace'] * float(wps[int(car['s'] / ds) % n_wp, 3])
+                car['v'] += float(np.clip(v_t - car['v'], -3.0 * h, 2.5 * h))
+                car['s'] = (car['s'] + car['v'] * h) % length
             t_sim += h
+        joy.buttons[b_dead] = 1 if now - t0 >= a.hold else 0
+        if car is not None:
+            car_pose()
         rx, ry = plant.rear()
         i_near = int(np.argmin(np.hypot(wps[:, 0] - rx, wps[:, 1] - ry)))
         s_now = i_near * ds
@@ -260,6 +309,13 @@ def main():
             kicks.append(now - t0)
         rec.append((now - t0, s_now, d_now, plant.vx, plant.vy, np.degrees(plant.r), cmds[-1][2] if cmds else 0.0,
                     cmds[-1][1] if cmds else 0.0, rx, ry, plant.yaw, d_c, laps))
+        if car is not None:
+            # the ego's centre against the other car's, in that car's frame
+            ex_, ey_ = cx - car['x'], cy - car['y']
+            al_ = ex_ * np.cos(car['yaw']) + ey_ * np.sin(car['yaw'])
+            la_ = -ex_ * np.sin(car['yaw']) + ey_ * np.cos(car['yaw'])
+            gap_ = (car['s'] - (s_now + 0.165) + 0.5 * length) % length - 0.5 * length
+            orec.append((now - t0, car['s'], car['v'], gap_, la_, float(abs(al_) < 0.58 and abs(la_) < 0.31), plant.vx, s_now, d_now))
         if crashed:
             crashes.append((now - t0, s_now))
             print(f'   CRASH at t {now - t0:.1f} s: {crashed}; the car is put back on the line 6 m further on, standing', flush=True)
@@ -299,6 +355,21 @@ def main():
             outcomes.append(sus)
         print(f'   DISTURBANCES: {len(outcomes)}, of which the oscillation kept going or the car crashed: {int(sum(outcomes))}; crashes in the run: {len(crashes)}')
     np.save(out / 'cmds.npy', np.array(cmds))
+    if orec:
+        o = np.array(orec)
+        np.save(out / 'car.npy', o)
+        drv = o[:, 0] >= a.hold
+        beh = drv & (o[:, 3] > 0.0)
+        t_pass = o[drv & (o[:, 3] < -0.6), 0]
+        touch = o[drv & (o[:, 5] > 0), 0]
+        near = beh & (o[:, 3] < 4.0) & (np.abs(o[:, 4]) < 0.31)
+        print(f'   OTHER CAR ({a.car}): behind it for {np.sum(np.diff(o[:, 0], append=o[-1, 0])[beh]):.1f} s'
+              + (f', past it (0.6 m in front) at t {t_pass[0]:.1f} s' if len(t_pass) else ', never past it')
+              + (f'; bodies overlap in {len(touch)} steps, first at t {touch[0]:.1f} s (ego {o[o[:, 0] == touch[0], 6][0]:.1f} m/s, car {o[o[:, 0] == touch[0], 2][0]:.1f})' if len(touch) else '; no contact'))
+        if near.any():
+            print(f'      in line behind it within 4 m: {np.sum(np.diff(o[:, 0], append=o[-1, 0])[near]):.1f} s; gap centre to centre '
+                  f'median {np.median(o[near, 3]):.2f} m, smallest {o[near, 3].min():.2f} m (0.58 = bumper to bumper); '
+                  f'ego {np.median(o[near, 6]):.2f} m/s, the car {np.median(o[near, 2]):.2f} m/s')
     for name in ('h2h_log', 'bend_log'):
         f = getattr(node, name, None)
         if f is not None:
