@@ -1,0 +1,409 @@
+{
+  "configById": {
+    "3D!attacker_view": {
+      "layers": {
+        "845139cb-26bc-40b3-8161-8ab60af4baf5": {
+          "visible": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "845139cb-26bc-40b3-8161-8ab60af4baf5",
+          "layerId": "foxglove.Grid",
+          "size": 10,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "order": 1
+        }
+      },
+      "cameraState": {
+        "perspective": true,
+        "distance": 4.0,
+        "phi": 68.0,
+        "thetaOffset": 90.0,
+        "targetOffset": [
+          2.5,
+          0.0,
+          0.0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 55,
+        "near": 0.1,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "laser",
+      "scene": {
+        "ignoreColladaUpAxis": true,
+        "meshUpAxis": "z_up",
+        "transforms": {
+          "visible": true,
+          "axisScale": 0.6,
+          "labelSize": 0.15,
+          "lineWidth": 0,
+          "showLabel": false,
+          "editable": false
+        },
+        "backgroundColor": "#15151a"
+      },
+      "transforms": {
+        "frame:map": {
+          "visible": false
+        },
+        "frame:laser": {
+          "visible": true
+        }
+      },
+      "topics": {
+        "/map": {
+          "visible": true
+        },
+        "/scan": {
+          "visible": true,
+          "colorField": "range",
+          "colorMode": "flat",
+          "flatColor": "#ffe14dff",
+          "pointSize": 4
+        },
+        "/h2h/markers": {
+          "visible": true
+        },
+        "/mppi/visualization": {
+          "visible": true
+        },
+        "/move_base_simple/goal": {
+          "visible": false
+        },
+        "/initialpose": {
+          "visible": false
+        }
+      },
+      "publish": {
+        "type": "pose_estimate",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {},
+      "synchronize": false,
+      "foxglovePanelTitle": "Car view (follows the car)"
+    },
+    "3D!attacker_map": {
+      "layers": {
+        "845139cb-26bc-40b3-8161-8ab60af4baf5": {
+          "visible": false,
+          "frameLocked": true,
+          "label": "Grid",
+          "instanceId": "845139cb-26bc-40b3-8161-8ab60af4baf5",
+          "layerId": "foxglove.Grid",
+          "size": 10,
+          "divisions": 10,
+          "lineWidth": 1,
+          "color": "#248eff",
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "order": 1
+        }
+      },
+      "cameraState": {
+        "perspective": false,
+        "distance": 34.0,
+        "phi": 0.0,
+        "thetaOffset": 0.0,
+        "targetOffset": [
+          11.0,
+          9.0,
+          0.0
+        ],
+        "target": [
+          0,
+          0,
+          0
+        ],
+        "targetOrientation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "fovy": 45,
+        "near": 0.5,
+        "far": 5000
+      },
+      "followMode": "follow-pose",
+      "followTf": "map",
+      "scene": {
+        "ignoreColladaUpAxis": true,
+        "meshUpAxis": "z_up",
+        "transforms": {
+          "visible": true,
+          "axisScale": 0.6,
+          "labelSize": 0.15,
+          "lineWidth": 0,
+          "showLabel": false,
+          "editable": false
+        },
+        "backgroundColor": "#15151a"
+      },
+      "transforms": {
+        "frame:map": {
+          "visible": false
+        },
+        "frame:laser": {
+          "visible": true
+        }
+      },
+      "topics": {
+        "/map": {
+          "visible": true
+        },
+        "/scan": {
+          "visible": true,
+          "colorField": "range",
+          "colorMode": "flat",
+          "flatColor": "#ffe14dff",
+          "pointSize": 4
+        },
+        "/h2h/markers": {
+          "visible": true
+        },
+        "/mppi/visualization": {
+          "visible": true
+        },
+        "/move_base_simple/goal": {
+          "visible": false
+        },
+        "/initialpose": {
+          "visible": false
+        }
+      },
+      "publish": {
+        "type": "pose_estimate",
+        "poseTopic": "/move_base_simple/goal",
+        "pointTopic": "/clicked_point",
+        "poseEstimateTopic": "/initialpose",
+        "poseEstimateXDeviation": 0.5,
+        "poseEstimateYDeviation": 0.5,
+        "poseEstimateThetaDeviation": 0.26179939
+      },
+      "imageMode": {},
+      "synchronize": false,
+      "foxglovePanelTitle": "Map"
+    },
+    "Indicator!h2h_state": {
+      "path": "/h2h/markers.markers[:]{ns==\"h2h_state\"}.text",
+      "style": "background",
+      "fallbackColor": "#555555",
+      "fallbackLabel": "no h2h state",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "SWITCHBACK",
+          "color": "#1a80ff",
+          "label": "SWITCHBACK"
+        },
+        {
+          "operator": "=",
+          "rawValue": "PASS",
+          "color": "#e000e0",
+          "label": "PASS"
+        },
+        {
+          "operator": "=",
+          "rawValue": "FOLLOW",
+          "color": "#f59a00",
+          "label": "FOLLOW"
+        },
+        {
+          "operator": "=",
+          "rawValue": "FREE",
+          "color": "#2e9e3e",
+          "label": "FREE"
+        }
+      ],
+      "foxglovePanelTitle": "Mode"
+    },
+    "Indicator!deadman": {
+      "path": "/joy.buttons[8]",
+      "style": "background",
+      "fallbackColor": "#555555",
+      "fallbackLabel": "no /joy",
+      "rules": [
+        {
+          "operator": "=",
+          "rawValue": "1",
+          "color": "#2e9e3e",
+          "label": "DEADMAN HELD"
+        },
+        {
+          "operator": "=",
+          "rawValue": "0",
+          "color": "#b03030",
+          "label": "deadman released"
+        }
+      ],
+      "foxglovePanelTitle": "Deadman (joy button 8)"
+    },
+    "StateTransitions!h2h": {
+      "paths": [
+        {
+          "value": "/h2h/markers.markers[:]{ns==\"h2h_state\"}.text",
+          "timestampMethod": "receiveTime",
+          "label": "mode"
+        },
+        {
+          "value": "/joy.buttons[8]",
+          "timestampMethod": "receiveTime",
+          "label": "deadman"
+        }
+      ],
+      "isSynced": true,
+      "foxglovePanelTitle": "Mode over time"
+    },
+    "Plot!speed": {
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/drive.drive.speed",
+          "enabled": true,
+          "color": "#4e98e2",
+          "label": "speed command"
+        },
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/odom.twist.twist.linear.x",
+          "enabled": true,
+          "color": "#f5774d",
+          "label": "speed measured"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240,
+      "followingViewWidth": 30,
+      "minYValue": 0,
+      "foxglovePanelTitle": "Speed [m/s]"
+    },
+    "Plot!steer": {
+      "paths": [
+        {
+          "timestampMethod": "receiveTime",
+          "value": "/drive.drive.steering_angle",
+          "enabled": true,
+          "color": "#9b59d0",
+          "label": "steering command [rad]"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240,
+      "followingViewWidth": 30,
+      "foxglovePanelTitle": "Steering"
+    },
+    "RawMessages!opp": {
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "topicPath": "/h2h/opp_track.pose.pose.position",
+      "fontSize": 14,
+      "foxglovePanelTitle": "Tracked car (map x, y)"
+    },
+    "Log!h2h": {
+      "searchTerms": [
+        "h2h"
+      ],
+      "minLogLevel": 2,
+      "topicToRender": "/rosout",
+      "nameFilter": {},
+      "reverseOrder": true,
+      "foxglovePanelTitle": "Controller log (h2h)"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "row",
+    "splitPercentage": 62,
+    "first": {
+      "direction": "column",
+      "splitPercentage": 70,
+      "first": "3D!attacker_view",
+      "second": {
+        "direction": "column",
+        "splitPercentage": 34,
+        "first": "StateTransitions!h2h",
+        "second": {
+          "direction": "row",
+          "splitPercentage": 60,
+          "first": "Plot!speed",
+          "second": "Plot!steer"
+        }
+      }
+    },
+    "second": {
+      "direction": "column",
+      "splitPercentage": 16,
+      "first": {
+        "direction": "row",
+        "splitPercentage": 62,
+        "first": "Indicator!h2h_state",
+        "second": "Indicator!deadman"
+      },
+      "second": {
+        "direction": "column",
+        "splitPercentage": 52,
+        "first": "3D!attacker_map",
+        "second": {
+          "direction": "column",
+          "splitPercentage": 22,
+          "first": "RawMessages!opp",
+          "second": "Log!h2h"
+        }
+      }
+    }
+  }
+}
