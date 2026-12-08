@@ -32,8 +32,10 @@ Levine hall 2nd floor, line set `levine_2nd_v4b`, corner 2 defended, hold the de
 ## Setting the car up (once)
 
 **1. What must be on the car.** ROS 2 with the F1TENTH stack (VESC driver with `/odom`, `/drive`,
-`/joy`) and a particle filter that publishes `/pf/pose/odom`. No JAX, no map server for this node,
-no laser for this node (the particle filter needs its own).
+`/joy`, the laser on `/scan`) and **localization as on the first car**: the particle filter with its
+map server, on the map of step 3, publishing `/pf/pose/odom`. The laser and the map are for the
+particle filter; the defender's node reads only the pose, the speed and the pad. No SLAM while
+driving (the map exists already), no JAX.
 
 **2. The code.**
 

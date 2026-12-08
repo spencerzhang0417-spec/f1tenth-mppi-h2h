@@ -8,11 +8,11 @@
 
 One node, opponent_node.py: pure pursuit on the defender's line (the raceline, with the early-apex
 line at the test corner: inside before the corner, slow at the apex, wide on the way out) at the
-speeds written in the file. No JAX, no map, no laser. **It does not see walls, cars or people**:
-the deadman is the only thing that stops it.
+speeds written in the file. No JAX. The node reads the pose, the speed and the pad, not the laser:
+**it does not see walls, cars or people**, the deadman is the only thing that stops it.
 
-Needs: the car stack (VESC with /odom, /drive, /joy) and a particle filter that publishes
-/pf/pose/odom on the SAME map as the line. DEFENDER.md at the top of the repository is the way from
+Needs: the car stack (VESC with /odom, /drive, /joy, the laser) and the localization of the first
+car: the particle filter with its map server (laser + map -> /pf/pose/odom), on the SAME map as the line. DEFENDER.md at the top of the repository is the way from
 a fresh car to the first run.
 
 The line of a speed is mppi/waypoints/<track>_defender_v<speed x 10>.csv, written by
