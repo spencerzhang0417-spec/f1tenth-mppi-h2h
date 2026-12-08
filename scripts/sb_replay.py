@@ -7,6 +7,8 @@
     scripts/sb_replay.py sbt_a tight_wide --speed 5 --loops 3 --no-foxglove
     scripts/sb_replay.py levine corner2 --speed 4all --all --approach 24 --tail 18 --opp-straight 1.0 \
         --opp-params '{"a_lat": 2.5}' --launch h2h_pass:=true --launch latency:=true
+    scripts/sb_replay.py levine_2nd corner2 --speed 4b --map levine_2nd_0930 --approach 11.5 --tail 10 --opp-straight 1.0 \
+        --launch latency:=true --launch car_stack:=true        # the real Levine map, the car's nodes
 
 Needs the workspace sourced and the venv active, and the tracks set up (scripts/sb_setup.sh).
 The simulator is started once, with the same two cars and the same situation as
@@ -62,6 +64,7 @@ def main():
     ap.add_argument('track', nargs='?', default='sbt_a')
     ap.add_argument('corner', nargs='?', default='', help='default: the first corner of the line set')
     ap.add_argument('--speed', default='6', help='top speed [m/s]: the line set <track>_v<speed>')
+    ap.add_argument('--map', default='', help='the map mppi/maps/<map>.yaml, if it is not called like the track')
     ap.add_argument('--opp', default='defend', choices=('defend', 'raceline'))
     ap.add_argument('--loops', type=int, default=0, help='passes through the corner (0 = until Ctrl-C)')
     ap.add_argument('--gap', type=float, default=3.0)
@@ -103,7 +106,7 @@ def main():
     run_len = (corner['s_end'] - start_s) % L + args.tail
     sync = 12.0
     names = ','.join(c['name'] for c in spec['corners']) if args.all else corner['name']
-    cmd = ['ros2', 'launch', 'mppi', 'h2h_sim_launch.py', f'map:={args.track}', f'raceline:={lset}_raceline.csv',
+    cmd = ['ros2', 'launch', 'mppi', 'h2h_sim_launch.py', f'map:={args.map or args.track}', f'raceline:={lset}_raceline.csv',
            'pace:=race', 'latency:=false', 'opp_controller:=mppi', f'switchback:={lset}_raceline_apex.json',
            f'sb_corners:={args.sb_corners or names}', 'h2h_pass:=false', f'start_s:={start_s:.2f}', f'start_gap:={args.gap}',
            f'sync_start:={sync}', f'opp_start_delay:={args.opp_delay}',

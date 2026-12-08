@@ -1,0 +1,51 @@
+pass  1: not finished
+pass  2: switchback started, gap +2.0 m before the corner -> +1.1 m after it (not past), contacts 0/0   [0 of 2 in front]
+pass  3: switchback started, gap +1.7 m before the corner -> +1.1 m after it (not past), contacts 0/0   [0 of 3 in front]
+pass  4: switchback started, gap +2.0 m before the corner -> +1.1 m after it (not past), contacts 4/0   [0 of 4 in front]
+pass  5: not finished
+pass  6: switchback started, gap +2.0 m before the corner -> +1.1 m after it (not past), contacts 0/0   [0 of 6 in front]
+
+C_v4_a37/h2h.csv
+levine_v4all corner2: decision stretch s 10.4-13.6 m, turn-in 16.3, apex 17.3, lines together at 25.3 m; the line set expects +1.4 m for equal cars at a_lat 4.3
+
+pass 1  (t 72.6 s of the log, 7.1 s long)   FOLLOW > SWITCHBACK > FOLLOW
+  switchback from 5.4 m before the apex: the other car +0.67 m inside of the raceline, gap +2.31 m, ego 2.97 m/s
+  at the crossing of the lines, as predicted on the way in: -1.9 .. -0.9 m
+  gap [m]:   decide +2.00 | commit +1.33 | apex +1.12 | end +1.79 | end+8 +1.74   -> gained +0.21 m to the end of the corner
+  closest:   1.07 m centre to centre (+1.05 along, +0.21 sideways) 0.5 m after the apex
+  speed:     ego slowest 2.08 m/s 1.2 m after the apex, 4.00 at the end; the other car slowest 1.36, 4.02 at the end
+  time:      4.41 s from s 12.3 to 25.3 m (line set, a_lat 4.3: raceline 3.79, defender 4.31, attacker 3.93 s); offset from the raceline -0.21 .. +0.48 m
+
+pass 2  (t 96.5 s of the log, 7.2 s long)   SWITCHBACK > FOLLOW
+  switchback from 6.8 m before the apex: the other car +0.15 m inside of the raceline, gap +1.77 m, ego 2.48 m/s
+  at the crossing of the lines, as predicted on the way in: -2.0 .. -0.1 m
+  gap [m]:   decide +1.77 | commit +1.29 | apex +1.09 | end +1.89 | end+8 +1.83   -> gained -0.12 m to the end of the corner
+  closest:   1.07 m centre to centre (+1.03 along, +0.29 sideways) 0.7 m after the apex
+  speed:     ego slowest 1.99 m/s 1.2 m after the apex, 3.96 at the end; the other car slowest 1.37, 4.00 at the end
+  time:      4.48 s from s 12.3 to 25.3 m (line set, a_lat 4.3: raceline 3.79, defender 4.31, attacker 3.93 s); offset from the raceline -0.25 .. +0.42 m
+
+pass 3  (t 120.4 s of the log, 7.2 s long)   FOLLOW > SWITCHBACK > FOLLOW
+  switchback from 5.5 m before the apex: the other car +0.67 m inside of the raceline, gap +2.29 m, ego 3.01 m/s
+  at the crossing of the lines, as predicted on the way in: -2.0 .. -0.1 m
+  gap [m]:   decide +1.98 | commit +1.30 | apex +1.10 | end +2.01 | end+8 +1.98   -> gained -0.03 m to the end of the corner
+  closest:   1.05 m centre to centre (+1.03 along, +0.20 sideways) 0.6 m after the apex
+  speed:     ego slowest 1.91 m/s 1.1 m after the apex, 4.02 at the end; the other car slowest 1.40, 4.02 at the end
+  time:      4.57 s from s 12.3 to 25.3 m (line set, a_lat 4.3: raceline 3.79, defender 4.31, attacker 3.93 s); offset from the raceline -0.27 .. +0.43 m
+
+pass 4  (t 144.5 s of the log, 7.1 s long)   FOLLOW > SWITCHBACK > FOLLOW
+  switchback from 4.8 m before the apex: the other car +0.73 m inside of the raceline, gap +2.17 m, ego 2.90 m/s
+  at the crossing of the lines, as predicted on the way in: -1.9 .. -0.2 m
+  gap [m]:   decide +1.80 | commit +1.22 | apex +1.02 | end +1.52 | end+8 +1.50   -> gained +0.28 m to the end of the corner
+  closest:   0.99 m centre to centre (+0.94 along, +0.31 sideways) 0.7 m after the apex
+  speed:     ego slowest 1.99 m/s 0.7 m after the apex, 3.98 at the end; the other car slowest 1.33, 3.94 at the end
+  time:      4.46 s from s 12.3 to 25.3 m (line set, a_lat 4.3: raceline 3.79, defender 4.31, attacker 3.93 s); offset from the raceline -0.22 .. +0.51 m
+
+pass 5  (t 204.1 s of the log, 7.1 s long)   FOLLOW > SWITCHBACK > FOLLOW
+  switchback from 5.6 m before the apex: the other car +0.63 m inside of the raceline, gap +2.32 m, ego 3.01 m/s
+  at the crossing of the lines, as predicted on the way in: -2.0 .. -0.9 m
+  gap [m]:   decide +2.07 | commit +1.31 | apex +1.12 | end +2.07 | end+8 +1.96   -> gained +0.00 m to the end of the corner
+  closest:   1.10 m centre to centre (+1.08 along, +0.21 sideways) 0.6 m after the apex
+  speed:     ego slowest 2.09 m/s 1.2 m after the apex, 3.96 at the end; the other car slowest 1.28, 4.00 at the end
+  time:      4.54 s from s 12.3 to 25.3 m (line set, a_lat 4.3: raceline 3.79, defender 4.31, attacker 3.93 s); offset from the raceline -0.33 .. +0.39 m
+
+5 passes, switchback in 5: gained +0.07 m on average (-0.12 .. +0.28), closest 0.99 m

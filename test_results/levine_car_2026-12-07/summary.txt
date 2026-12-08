@@ -1,0 +1,91 @@
+Rehearsal of the switchback test planned for the car in Levine hall (test_plans/levine_switchback_2026-12-08.md).
+2026-12-07, simulator only. Nothing here ran on the car.
+
+The ego in every run: the nodes and parameters of h2h_car_launch.py as raced on 2026-12-06 (car_stack), commands at
+13 Hz, 0.2 s from command to steering, the car's understeer and a grip limit of 4.7 m/s^2 (latency_node.py
+steer_scale / ay_max). The car ahead ("defender") drives the early-apex line of the line set with the simulator's own
+controller, as fast as given on the straights and slower in corners (its a_lat). One line per run below; run.sh is the
+command (sb_replay.py), <run>.txt its passes and what scripts/sb_report.py says about each (from the ego's own log:
+the other car is where the ego's tracker had it; "contacts" are the simulator's).
+
+A. The simulator's own Levine map (line set levine_v4all), rolling approach from corner 4, through corner 2 and on
+   into corner 3 (tail 18 m), straight-line pass ON. v = v_max, a = a_lat, ego / defender.
+
+   run         v      a          what is different            passes  switchback  gap in -> lines together  in the wall of corner 3  car contact
+   A_v3_a25    3/3    2.5/1.5    as raced                        5        5        +1.8 -> +0.7 (+0.9)             1                    1
+   B_v3_a37    3/3    3.7/2.2    as raced                        4        4        +2.0 -> +1.2 (+0.9)             4                    0
+   C_v4_a37    4/4    3.7/2.2    as raced                        5        5        +1.9 -> +1.9 (+0.1)             0 (2 x off at 1, 3)  1 pass
+   F_slick     3/3    3.7/2.2    grip limit 3.0                  5        5        +2.0 -> +1.7 (+0.3)             0                    1 pass
+   E_short     3/3    2.5/1.5    approach 8 m (from corner 1)    6        6        +1.8 -> +0.7 (+1.1)             0                    0
+   D_raceline  3/3    2.5/1.5    defender on the raceline        5        0        +1.6 -> +2.0, follows           0                    0
+   H1_nokeep   3/3    2.5/1.5    h2h_keep_inside off             7        7        +1.7 -> +0.7 (+1.0)             0                    0
+   H2_walls    3/3    2.5/1.5    + wall margins 0.15 / 0.25      7        7        +1.7 -> +0.7 (+1.0)             0                    0 *
+   H3_orig     3/3    2.5/1.5    + h2h_grip_use 0, drop_max 1.5  8        8        +1.7 -> +0.8 (+1.0)             0                    0 *
+   T1_opp25    3/2.5  2.5/1.5    as H2, defender 2.5 m/s         7        0        passed on the straight BEFORE the corner
+   (* one wall contact each right after a standing start, see 3.)
+
+   1. The switchback itself is as it was before the race code: it starts in every pass with the defender on the inside
+      and in none with it on the raceline, and nothing is touched in the corner.
+   2. As raced, a switchback that ends half a car short puts the ego into the inside wall of the NEXT corner: next to
+      the defender's rear wheel on the inside, h2h_keep_inside (2026-12-06) keeps that place without a speed cap however
+      far back the ego is, the defender turns in to its early apex across it. 1 of 5 at a_lat 2.5, 4 of 4 at 3.7. Off:
+      0 of 22 (H1-H3); the ego keeps the place only when all but level, else drops back before the corner. This is the
+      rule of 2026-11-28 (README), which keep_inside overrides. On the hose track it may be right; between walls 1.7 m
+      apart it is not. -> h2h_car_launch.py hallway:=true.
+   3. With the straight-line pass on, a standing start behind another car ends in a pass attempt about a second after
+      the start ("PASS left: gap +1.5 m, dv 1.4 m/s": h2h_pace_now takes a car that is still accelerating through
+      1.5 m/s for a slow one). These runs start with both cars standing in corner 4: in 11 of 62 starts the ego ended
+      at a wall before it reached corner 2 (8 at the exit of corner 4, 3 at corner 1). From a straight (E_short, R3,
+      R8): 0 of 22. Not changed: the plan's drills run with
+      h2h_pass:=false, laps with a rolling start.
+   4. The wall margins of the race (0.45 m) did not cost the tracker the defender in this map (tracked in 100 % of the
+      SWITCHBACK steps with either value). hallway:=true sets them back to 0.15 / 0.25 all the same: 0.45 m from each
+      wall of a 1.7-2 m hallway leaves 0.8-1.1 m in which a car is a car.
+   5. More pace is not more gain here: at v_max 4 / a_lat 3.7 the corner gained nothing, and with the grip limit below
+      what a_lat asks for (F) little.
+
+B. The real hallway: map levine_2nd_0930 (the team's SLAM map of 2026-09-30, the frame of the car's map), line set
+   levine_2nd_v4b (raceline optimized on it: 15.80 s, |kappa| <= 0.59; lines for corner 2 only). hallway:=true (R1-R4:
+   the same three parameters given one by one). Start as planned for the floor: the ego 10 m before corner 1 (s 2), the
+   defender ahead of it, to 10-12 m after the corner. v_max 3, a_lat 2.5 unless said.
+
+   run          defender v / a   what                             passes  switchback  gap: decision / turn-in / apex / lines together / 8 m on   closest [m]  contact
+   R1_drill     2.5 / 1.5        h2h_pass off, 3 m apart            8        8        +1.6 / +1.9 / +1.8 / +1.2 / +0.6                          0.72-0.79      0
+   R5_start2m   2.5 / 1.5        h2h_pass off, 2 m apart, together  8        8        +1.6 / +1.9 / +1.8 / +1.2 / +0.6                          0.69-0.92      0
+   R2_raceline  2.5 / 1.5        defender on the raceline           5        0        +1.7 / +1.3 / +1.4 / +1.4 / +1.4                          -              0
+   R4_equal     3.0 / 2.5        defender as fast in the corner     6        6        +2.2 / +1.3 / +1.3 / +1.8 / +1.8                          1.16           0
+   R3_laps      3.0 / 1.5        pass on, rolling, into corner 3    8        8        +1.5 / +1.4 / +1.2 / +1.5 / +1.5                          1.17           0
+   R8_laps_hw   3.0 / 1.5        the same with hallway:=true        8        8        +1.5 / +1.4 / +1.2 / +1.5 / +1.5                          1.12           0
+   R6_v35       2.5 / 1.5        ego v_max 3.5                      8        8        +1.6 / +1.3 / +1.1 / -0.1 / in front (3 first: +1.0)      0.48-0.53      0
+   R7_opp20     2.0 / 1.5        defender 2.0 m/s                   6        6        +1.4 / +2.1 / +2.0 / +0.9 / -0.5 .. -0.9                  0.43-0.59      0
+
+   The lines alone, one car, v_max 3, a_lat 2.5 (solo_*.txt), from s 15.2 to 28.2 m:
+     raceline (h2h off)    4.6 s, slowest 2.4 m/s, -0.15 .. +0.07 m from the raceline
+     role:=attack          4.8-4.9 s, slowest 1.9 m/s, -0.3 .. +0.6 m
+     role:=defender        5.8-5.9 s, slowest 1.3 m/s (a_lat 2.5 / 1.3^2), -0.1 .. +0.7 m
+
+   6. 52 switchbacks in 52 passes with the defender on the inside, 0 in 5 with it on the raceline, no contact with the
+      car or a wall in any of the 57.
+   7. In this corner at 3 m/s the switchback gains little in the corner itself. The ego first drops back (brakes from
+      2.3 to 1.4 m/s right after the switchback starts, the gap grows from 1.6 to 2.5 m: it would be at the crossing of
+      the lines with the defender), takes the apex at 1.9-2.1 m/s where the defender's slowest was 1.1-1.3, and comes
+      out behind the defender on the inside, 0.1-0.3 m/s faster where the lines are together (2.6-2.7 against 2.5). Against a defender as fast on the straight nothing is left of
+      that at 3 m/s (R3, R8: both at top speed a second after the apex); against one 0.5 m/s slower the ego is level
+      16-18 m after the apex (R1, R5); with 0.5 m/s more top speed for the ego it is past before corner 3 (R6, R7).
+      The line set's own estimate for equal cars at a_lat 4.3, v_max 4 is +0.9 m (the simulator's Levine map: +1.45).
+   8. Drawing level on the straight, the cars are 0.40-0.57 m apart centre to centre (bodies 10-25 cm): the hallway is
+      1.7-2 m wide. No contact in 14 such passes; on the floor the tracker's and the pose's errors are of that size.
+   9. After the ego has seen the defender through the corner a few times, it no longer drops back (R6: passes 4-8,
+      gap at the turn-in +1.3 instead of +2.0, level with the defender where the lines are together). Whether the first
+      or the later passes are what the car does was not looked at further.
+
+C. levine_2nd_v4 (made on the car, 2026-12-04) is not a line set for corner 2: its "corner4" is a kink of that raceline
+   4 m after corner 2 (apex s 24.5, right-hand), the two corners' lines overlap and were added. Attacker's line at
+   corner 2: no cut-back (+0.07 m), then 0.75 m to the OUTSIDE 9 m after the apex; defender's: 0.56 m to the outside at
+   the apex. make_apex_lines.py now refuses overlapping corners. levine_2nd_v4c2 is that raceline with lines for corner 2
+   alone (not rehearsed; its raceline is 0.34 m from the inner wall at s 22-25 and has |kappa| 0.96 at the corner).
+
+Not rehearsed: the car's understeer / latency_split launch options with the switchback; a defender driven by hand
+(off its line, braking elsewhere); a defender that leaves the inside after the switchback has started; v_max 4 on the
+real map; corner 4; the Jetson's step time with the line set loaded (the simulator's step is 10 ms behind a 13 Hz gate).
+One series per row, 5-8 passes each, on a 4-core laptop also running the builds for this.

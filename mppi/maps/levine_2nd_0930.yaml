@@ -1,0 +1,10 @@
+# Levine hall, 2nd floor: the team's SLAM map of 2026-09-30 (Drive, map.pgm / map.yaml), the frame of the
+# car's levine_2nd map and of levine_2nd_v4_raceline.csv. Single unknown cells inside the hallway set free.
+# For the line-set tools and the simulator; the car localizes on its own copy.
+image: levine_2nd_0930.pgm
+mode: trinary
+resolution: 0.05
+origin: [-11.838, -6.808, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

@@ -1,0 +1,12 @@
+solo_defender/bend.csv
+levine_2nd_v4b corner2: decision stretch s 13.5-16.5 m, turn-in 19.2, apex 20.2, lines together at 28.2 m; the line set expects +0.9 m for equal cars at a_lat 4.3
+
+pass 1  (t 5.2 s of the log, 9.2 s long)   -
+  speed:     ego slowest 1.32 m/s 0.3 m before the apex, 2.96 at the end
+  time:      5.87 s from s 15.2 to 28.2 m (line set, a_lat 4.3: raceline 3.77, defender 4.18, attacker 3.96 s); offset from the raceline -0.14 .. +0.65 m
+
+pass 2  (t 29.4 s of the log, 9.0 s long)   -
+  speed:     ego slowest 1.32 m/s 0.2 m before the apex, 2.97 at the end
+  time:      5.77 s from s 15.2 to 28.2 m (line set, a_lat 4.3: raceline 3.77, defender 4.18, attacker 3.96 s); offset from the raceline -0.12 .. +0.67 m
+
+2 passes, switchback in 0

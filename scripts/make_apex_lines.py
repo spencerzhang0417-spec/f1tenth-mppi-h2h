@@ -30,6 +30,7 @@ The times are for perfect tracking of the speed profile; the simulator is the te
 import argparse
 import json
 import pathlib
+import re
 import sys
 
 import numpy as np
@@ -216,7 +217,13 @@ def main():
     ap.add_argument('--w-smooth', type=float, default=0.1)
     # the late apex
     ap.add_argument('--corner-kappa', type=float, default=0.6, help='[1/m] a corner is where |kappa| exceeds this')
-    ap.add_argument('--only', default='', help="lines only for these corners, e.g. 'corner1,corner3' (the others keep the raceline)")
+    ap.add_argument('--only', default='', help="lines only for these corners, e.g. 'corner1,corner3' (the others keep the raceline).\n"
+                    "A corner can also be given by where it is: 's50' = the corner whose apex is nearest to station 50 m\n"
+                    "(within 3 m). The names count every stretch above --corner-kappa, a kink of the raceline included,\n"
+                    "so they differ from map to map: look at --list first")
+    ap.add_argument('--list', action='store_true', help='print the corners found (name, station, side, position) and stop')
+    ap.add_argument('--allow-overlap', action='store_true',
+                    help='write the line set although the lines of two corners overlap (their offsets add up there)')
     ap.add_argument('--corners', default='', help='<track>_corners.json of scripts/make_test_track.py: these corners, not the ones found by curvature')
     ap.add_argument('--apex-room', type=float, default=0.6, help="[m] next to the defender's line: outside of it on the way in, inside on the way out")
     ap.add_argument('--before', type=float, default=5.0, help='[m] the lines split this far before the apex')
@@ -282,10 +289,30 @@ def main():
 
     L = n * ds
     wrap = lambda x: round(float(x % L), 2)
-    d_late, d_early, corners, zones = np.zeros(n), np.zeros(n), [], []
+    all_names = names if names else [f'corner{c + 1}' for c in range(len(found))]
+    if args.list:
+        for name, (a, b, apex, inside) in zip(all_names, found):
+            print(f'  {name}: apex at s = {apex * ds:5.1f} m, {"left " if inside > 0 else "right"} turn, |kappa| up to '
+                  f'{np.abs(kap[apex]):.2f}, v {v_base[apex]:.1f} m/s, map x {xy[apex, 0]:+.2f} y {xy[apex, 1]:+.2f}, '
+                  f'{(found[(all_names.index(name) + 1) % len(found)][2] - apex) % n * ds:.1f} m to the next one')
+        return
+    # --only: names, or 's<station>' = the corner whose apex is nearest to that station
+    only = []
+    for o in (o.strip() for o in args.only.split(',') if o.strip()):
+        if re.fullmatch(r's-?[0-9.]+', o):
+            dist = [abs((apex * ds - float(o[1:]) + 0.5 * L) % L - 0.5 * L) for _, _, apex, _ in found]
+            j = int(np.argmin(dist)) if dist else -1
+            if j < 0 or dist[j] > 3.0:
+                sys.exit(f'--only {o}: no corner with its apex within 3 m of s = {o[1:]} m (see --list)')
+            print(f'--only {o}: {all_names[j]} (apex at s = {found[j][2] * ds:.1f} m)')
+            o = all_names[j]
+        elif o not in all_names:
+            sys.exit(f"--only {o}: no such corner; found: {', '.join(all_names) or 'none'} (see --list)")
+        only.append(o)
+    d_late, d_early, corners, zones, overlaps = np.zeros(n), np.zeros(n), [], [], []
     for c, (a, b, apex, inside) in enumerate(found):
-        name = names[c] if names else f'corner{c + 1}'
-        if args.only and name not in args.only.split(','):
+        name = all_names[c]
+        if only and name not in only:
             print(f'\n{name}: apex of the raceline at s = {apex * ds:.1f} m, left out (--only)')
             continue
         print(f'\n{name}: apex of the raceline at s = {apex * ds:.1f} m, {"left" if inside > 0 else "right"} turn')
@@ -372,6 +399,16 @@ def main():
         if len(zones) > 1 and (seg[0] - zones[-2][0][-1]) % n > n // 2:
             print(f'  WARNING: the lines of {name} leave the raceline before those of {corners[-2]["name"]} are back on it: '
                   f'the offsets add up there (shorter --early-before / --early-after, or longer straights)')
+            overlaps.append((corners[-2]['name'], name))
+    if len(zones) > 2 and (zones[0][0][0] - zones[-1][0][-1]) % n > n // 2:     # ... around the end of the lap
+        overlaps.append((corners[-1]['name'], corners[0]['name']))
+    if overlaps and not args.allow_overlap:
+        # (levine_2nd_v4 of 2026-12-04: 'corner4' was a kink of the raceline 4 m after corner2. The two sets of
+        # lines were added: the attacker's line of corner2 had no cut-back left, the defender's went to the
+        # outside wall at the apex, and nothing said so but the WARNING above in the middle of the output.)
+        sys.exit('\nNOTHING WRITTEN: the lines of ' + ' and of '.join(' + '.join(o) for o in overlaps) + ' overlap, '
+                 'and where they do, neither is the line that was optimized. Give --only one corner of each pair '
+                 '(--list shows them with their stations), or --allow-overlap.')
 
     base = pathlib.Path(args.raceline).with_suffix('')
     limits = dict(a_lat=args.a_lat, a_lon=args.a_lon, v_min=args.v_min, v_max=args.v_max)

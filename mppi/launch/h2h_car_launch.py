@@ -58,7 +58,12 @@ ARGUMENTS = [
     ('raceline', '', "raceline csv, if not <track>_raceline.csv"),
     ('lines', '', "line set json, if not <track>_raceline_apex.json"),
     ('role', 'ego', "'ego' = follow / pass / switchback; 'defender' = the car to be passed: covers the "
-                    "inside of the corners (the early-apex line), slow in them, no head-to-head logic"),
+                    "inside of the corners (the early-apex line), slow in them, no head-to-head logic; "
+                    "'attack' = this car ALONE on the late-apex line of the line set (to see that line on the "
+                    "floor before another car is on the track), no head-to-head logic. For both, sb_corners "
+                    "picks the corners; elsewhere the car is on the raceline"),
+    ('hallway', 'false', "true: a building's hallway (HALLWAY below): the map's walls are the walls, two cars fill "
+                         "the width, and the car ahead covers the inside of the corners"),
     ('dry_run', 'false', 'true: commands go to /mppi/drive_dry instead of /drive (the car does not move by itself)'),
     ('h2h', 'true', 'false: no opponent logic at all (raceline + static obstacles)'),
     ('h2h_pass', 'true', 'false: follow only'),
@@ -274,6 +279,36 @@ LATENCY_SPLIT = {
 }
 
 
+# hallway:=true. H2H_CAR above is what was raced on final_track: a track of hoses, 2.5-3 m wide. A building's
+# hallway (Levine, 2nd floor: 1.7-2.0 m between real walls, right-angle corners 8 m and 23 m apart) is
+# another place, and three of those settings are wrong there. Simulator, the car's nodes behind its delays,
+# understeer and grip limit (latency_node.py), v_max 3, a_lat 2.5, a defender on the early-apex line that is
+# slow in corners (a_lat 1.5), switchback at corner 2, then on down the 23 m straight into corner 3
+# (test_results/levine_car_2026-12-07):
+#                                  passes  hit the inside wall of corner 3   contact with the car
+#   as raced (H2H_CAR)   a_lat 2.5    5             1                              1
+#                        a_lat 3.7    4             4                              0
+#   h2h_keep_inside off  a_lat 2.5    7             0                              0
+#   + the wall margins   a_lat 2.5    7             0                              0
+HALLWAY = {
+    # A switchback that ends half a car short leaves the ego next to the defender's rear wheel, on the
+    # inside of the NEXT corner. With keep_inside it holds that place without a cap however far back it
+    # is, the defender turns in to its early apex across it, and the ego is in the inside wall at 2.5-3 m/s.
+    # Off, the ego keeps the place only when it is all but level with a car that is slow in corners, and
+    # otherwise drops back behind it before the corner (h2h.py, FOLLOW next to a car; README, Levine with
+    # the car's delays, 2026-11-28: the same thing 36 times in 177 laps before that rule)
+    'h2h_keep_inside': False,
+    # H2H_CAR's 0.45 m is for hoses that stand 0.3-0.7 m from where the map has them. Here the walls are
+    # walls, and 0.45 m from each of them leaves 0.8-1.1 m in the middle of the hallway: a car on the inside
+    # line of a corner (0.3-0.4 m from the wall) is "wall" for the tracker and for the obstacle grid, both.
+    # Back to the nodes' own values. (In the simulator the defender was tracked through the corner with
+    # either value.) If the walls then show up as rows of obstacles (the pose's heading off: /mppi markers,
+    # FOLLOW without a car), raise them in params:= rather than drive with 0.45.
+    'obstacle_wall_margin': 0.15,
+    'h2h_wall_margin': 0.25,
+}
+
+
 def _car_parameters():
     """PARAMETERS of car_launch.py"""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'car_launch.py')
@@ -288,7 +323,9 @@ def car_config(a):
     yes = lambda k: str(a[k]).lower() == 'true'
     if not (a['track'] or a['raceline']):
         raise RuntimeError("h2h_car_launch.py: give track:=<line set> (see mppi/waypoints/*_raceline_apex.json)")
-    defender = a['role'] == 'defender'
+    if a['role'] not in ('ego', 'defender', 'attack'):
+        raise RuntimeError(f"h2h_car_launch.py: role:={a['role']}? (ego, defender or attack)")
+    defender, attack = a['role'] == 'defender', a['role'] == 'attack'
     lines = a['lines'] or (a['track'] + '_raceline_apex.json' if a['track'] else '')
     p = _car_parameters()
     p.update(H2H_CAR)
@@ -317,20 +354,26 @@ def car_config(a):
         'max_speed': v_max + 0.5,      # MPPI's cap: above the reference, or the reference is clipped to it
         'deadman_button': int(a['deadman_button']),
         'drive_topic': '/mppi/drive_dry' if yes('dry_run') else '/drive',
-        'h2h': yes('h2h') and not defender,
+        'h2h': yes('h2h') and not (defender or attack),
         'h2h_pass': yes('h2h_pass'),
         'h2h_box': yes('opp_box'),
-        'h2h_lines': lines if yes('switchback') and not defender else '',
+        'h2h_lines': lines if yes('switchback') and not (defender or attack) else '',
         'h2h_sb_corners': a['sb_corners'],
+        # corners named in sb_corners are armed whatever gain the line set predicts for them. Left to the node's
+        # h2h_sb_min_gain (1.0 m), levine_2nd_v4b corner2 (0.88 m for equal cars) is silently "not armed" and
+        # the car only follows. (The line model's gain is a poor guide anyway: README, switchback test tracks.)
+        'h2h_sb_min_gain': -9.0 if a['sb_corners'] else 1.0,
         'h2h_log': '',
     })
-    if defender:
-        p.update({'line_set': lines, 'line_key': 'defend'})
+    if yes('hallway'):
+        p.update(HALLWAY)
+    if defender or attack:
+        p.update({'line_set': lines, 'line_key': 'defend' if defender else 'attack', 'line_corners': a['sb_corners']})
     elif yes('log') and p['h2h']:
         log_dir = os.path.expanduser('~/h2h_logs')
         os.makedirs(log_dir, exist_ok=True)
         p['h2h_log'] = os.path.join(log_dir, time.strftime('h2h_%Y%m%d_%H%M%S.csv'))
-    if yes('log') and not defender:
+    if yes('log'):
         log_dir = os.path.expanduser('~/h2h_logs')
         os.makedirs(log_dir, exist_ok=True)
         p['bend_log'] = os.path.join(log_dir, time.strftime('bend_%Y%m%d_%H%M%S.csv'))

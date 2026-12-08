@@ -292,6 +292,17 @@ of the corner on the inside with the 23 m straight ahead of it. `--opp-pace` is 
 the car ahead (1 = equal). `mppi/waypoints/levine_v4_raceline_earlyapex.csv` is the defender's
 line as a whole lap, for an opponent car that should cover the inside.
 
+The real hallway: `mppi/maps/levine_2nd_0930` is the team's SLAM map of the 2nd floor (2026-09-30), the
+frame the car localizes in; line set `levine_2nd_v4b` is a raceline for it with switchback lines for
+corner 2. The same replay on it, with the car's nodes:
+
+```bash
+scripts/sb_replay.py levine_2nd corner2 --speed 4b --map levine_2nd_0930 --all --approach 11.5 --tail 10 --opp-straight 1.0 --ego-params '{"v_max": 3.0, "a_lat": 2.5, "max_speed": 3.5, "bend_ay": 2.5}' --opp-params '{"a_lat": 1.5, "v_max": 2.5, "max_speed": 3.0}' --launch latency:=true --launch car_stack:=true --launch 'car_args:={"hallway":"true"}'
+```
+
+The plan for the first test of it on the car:
+[test_plans/levine_switchback_2026-12-08.md](test_plans/levine_switchback_2026-12-08.md).
+
 One measured run (lap times, overtakes, collisions, closest distance):
 
 ```bash
@@ -336,9 +347,15 @@ the map the particle filter runs on:
 ```bash
 cp <map>.yaml <map>.pgm mppi/maps/                       # the map from the car
 python3 scripts/lap_from_bag.py <bag of one lap> mppi/maps/<map>_centerline.csv
+LIST=1 scripts/sb_setup_map.sh <map>                     # the corners it finds: name, station, side
 SUFFIX=all ONLY=corner1,corner2 scripts/sb_setup_map.sh <map>          # -> <map>_v4all
+scripts/check_line_set.py <the particle filter's map>.yaml <map>_v4all  # every line clear of its walls?
 colcon build --packages-select mppi                      # on the car, after copying mppi/waypoints
 ```
+
+The corner names count every stretch of the raceline that bends, a kink on a straight included, so
+look at `LIST=1` first; `ONLY=s20` picks the corner whose apex is at station 20 m, whatever it is
+called. Two corners whose lines would overlap are refused (their offsets would add up).
 
 `lap_from_bag.py` takes one lap of `/pf/pose/odom` driven by hand; `sb_setup_map.sh` prints the
 corners it finds (`ONLY` picks the ones that get switchback lines, the head of the script has the
@@ -357,6 +374,11 @@ other knobs) and writes a picture of the lines next to them. Look at it before d
 
 The car to be passed can run the same package: `role:=defender` drives the early-apex line of
 the line set, 1.3 times slower through corners (`defender_slow:=`), without head-to-head logic.
+`role:=attack` is one car alone on the late-apex line, to see that line on the floor first;
+`sb_corners:=` picks the corners for both. `hallway:=true` is for a building's hallway (real walls,
+1.7-2 m apart; `HALLWAY` in the launch file says what it changes and why). After a run,
+`scripts/sb_report.py <line set> <corner>` reads the car's own log (`~/h2h_logs`) and prints, pass by
+pass, where the switchback started, the gap through the corner, the closest approach and the speeds.
 Two cars on one network need different `ROS_DOMAIN_ID`s: they both use `/drive` and `/scan`.
 
 `ros2 launch mppi h2h_sim_launch.py car_stack:=true ...` is the rehearsal: the same nodes and
@@ -373,6 +395,9 @@ parameters with the car's topics remapped to the simulated car behind the delays
 | `mppi/launch/h2h_car_launch.py` | The real car: pose fusion + controller, deadman, watchdog |
 | `scripts/lap_from_bag.py`, `scripts/sb_setup_map.sh` | A new map: one driven lap -> raceline and switchback lines |
 | `scripts/check_tracker_bag.py` | The opponent tracker replayed on a bag from the car |
+| `scripts/check_line_set.py` | A line set against the map the car localizes on: every line clear of the walls? |
+| `scripts/sb_report.py` | One switchback corner, pass by pass, from the car's log |
+| `test_plans/` | Step-by-step plans for tests on the car |
 | `scripts/optimize_raceline.py` | Minimum-lap-time raceline for a map |
 | `scripts/make_apex_lines.py` | Early-apex and late-apex lines per corner |
 | `scripts/make_test_track.py`, `scripts/sb_setup.sh` | Switchback test tracks: corners of different inside radius and width |
