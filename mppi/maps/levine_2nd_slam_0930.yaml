@@ -1,0 +1,10 @@
+# Levine hall, 2nd floor: the team's SLAM map of 2026-09-30 exactly as it is on the Drive (map.pgm / map.yaml),
+# for a car's particle filter. levine_2nd_0930 is the same map, same frame, with 426 single unknown cells
+# inside the hallway set free: that one is for the line-set tools and the simulator.
+image: levine_2nd_slam_0930.pgm
+mode: trinary
+resolution: 0.05
+origin: [-11.838, -6.808, 0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.196

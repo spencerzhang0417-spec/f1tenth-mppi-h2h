@@ -50,18 +50,27 @@ cd ~/<workspace> && colcon build --packages-select mppi && source install/setup.
 The package is called `mppi`. If the car already has a package of that name (the class lab 8),
 rename or remove that one first.
 
-**3. The map: the same one as the attacker.** The line is coordinates in the frame of one map.
-Both cars' particle filters must load the same map file (`levine_2nd` from the first car;
-`mppi/maps/levine_2nd_0930.*` here is that frame). Copy the `.yaml` and `.pgm` from the first car,
-point the particle filter at them, then (needs `numpy`, `scipy`, `PyYAML`):
+**3. The map: the same one as the attacker.** The line is coordinates in the frame of one map, the
+team's SLAM map of Levine hall, 2nd floor, of 2026-09-30. Both cars' particle filters must load the
+same file. It is in the repository twice (same frame, same walls):
+
+| In `mppi/maps/` | What |
+| --- | --- |
+| `levine_2nd_0930.pgm` / `.yaml` | the SLAM map with 426 single unknown cells inside the hallway set free. The lines were made and checked on this one |
+| `levine_2nd_slam_0930.pgm` / `.yaml` | the SLAM map exactly as it came out |
+
+Point the particle filter's map server at one of them, the one the first car uses (its `levine_2nd`
+is on that car only: if it is neither of these, copy it from there). Then:
 
 ```bash
-scripts/check_line_set.py <path to>/levine_2nd.yaml levine_2nd_v4b
+scripts/check_line_set.py mppi/maps/levine_2nd_0930.yaml levine_2nd_v4b
 ```
 
-It must say `ok` (every line on free cells, nowhere closer than 0.25 m to a wall). With a map of its
-own the car drives the line somewhere else in the building, and nothing stops it. Look at the pose
-on the map before every start.
+It must say `ok` (every line on free cells, nowhere closer than 0.25 m to a wall; needs `numpy`,
+`scipy`, `PyYAML`). On the untouched SLAM map it says `NOT OK`, 0.05 m from a wall at station 29.4 m:
+that is one of the single unknown cells in the middle of the hallway, not a wall. With a map in
+another frame the car drives the line somewhere else in the building, and nothing stops it. Look at
+the pose on the map before every start.
 
 **4. What differs from car to car.** The launch file's numbers are the first car's (car 5). Each has
 an argument:
