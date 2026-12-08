@@ -110,6 +110,28 @@ def _car_parameters():
     return dict(_load('car_launch.py').PARAMETERS)
 
 
+# car_delays:=true (with car_stack:=true): the delays measured on the car, in two parts, in place of
+# latency_node.py's defaults (one pure delay of 0.17 s for the whole response, 22 steps per second).
+#   localization  the particle filter's pose is 0.100-0.125 s old when it arrives, 16 a second (gyro yaw rate
+#                 -> particle-filter yaw rate, bags wobble_1102_1939 and race3_0001-0005). pose_fusion_node.py
+#                 on the car assumes 0.125 s (h2h_car_launch.py FUSION_NODE lag) and is not told this number.
+#   response      from the pose's stamp to the car turning:
+#                 - the control step: stamp -> command out 0.084-0.099 s on the Jetson with the head-to-head
+#                   layer (bags of 2026-11-30 / 12-02), commands 12-17 a second. This machine needs ~0.015 s,
+#                   so 0.085 s of it are in actuation_delay and the controller is held to 13 steps a second
+#                 - command -> servo 0.004 s, servo -> yaw rate 0.07 s of pure delay + a first-order lag of
+#                   0.08-0.10 s (race3_data/analysis/steer_id.py; as one pure delay 0.12-0.15 s)
+#                 => actuation_delay 0.085 + 0.075 = 0.16 s, steer_lag 0.09 s. The speed command gets the pure
+#                 delay only (the motor's own response is the simulator's).
+# Not delays and not set here: the car's understeer and grip limit (latency_params steer_scale / ay_max).
+# Anything in latency_params / fusion_params on the command line still wins.
+CAR_DELAYS = {
+    'localization': {'pose_delay': 0.12, 'pose_rate': 16.0},
+    'response': {'actuation_delay': 0.16, 'steer_lag': 0.09},
+    'step_rate': 13.0,
+}
+
+
 # car_stack:=true: the car's topics -> the simulated car behind latency_node.py
 CAR_TOPICS = [('/scan', '/sim_delayed/scan'), ('/odom', '/sim/vesc_odom'), ('/sensors/imu/raw', '/sim/imu'),
               ('/pf/pose/odom', '/sim_delayed/odom'), ('/drive', '/mppi/drive')]
@@ -131,13 +153,16 @@ def _car_stack(lc, n, h2h, start_time):
     extra.update(json.loads(lc('car_params') or '{}'))
     extra.update(json.loads(lc('ego_params') or '{}'))
     # (22 poses per second: what the car's computer gets through, see FUSION_NODE)
+    measured = lc('car_delays') == 'true'
     nodes = car.car_nodes(a, remappings=CAR_TOPICS, extra=extra,
-                          fusion_extra=dict({'rate': FUSION_NODE['rate']}, **json.loads(lc('fusion_params') or '{}')))
+                          fusion_extra=dict({'rate': CAR_DELAYS['step_rate'] if measured else FUSION_NODE['rate']},
+                                            **json.loads(lc('fusion_params') or '{}')))
     if box:
         nodes.append(Node(package='mppi', executable='scan_box_node.py', output='screen', parameters=[{
             'opp_odom_topics': [f'/opp_racecar{"" if i == 1 else i}/odom' for i in range(1, n)]}]))
     nodes.append(Node(package='mppi', executable='latency_node.py', output='screen',
                       parameters=[dict({'scan_in': '/scan_box' if box else '/scan', 'pose_lever': 0.27},
+                                       **(dict(CAR_DELAYS['localization'], **CAR_DELAYS['response']) if measured else {}),
                                        **json.loads(lc('latency_params') or '{}'))]))
     if lc('fake_joy') == 'true' and int(a['deadman_button']) >= 0:
         buttons = [0] * (int(a['deadman_button']) + 1)
@@ -340,6 +365,9 @@ def generate_launch_description():
         DeclareLaunchArgument('car_stack', default_value='false',
                               description='true: the ego is h2h_car_launch.py as it runs on the car (always with the delays)'),
         DeclareLaunchArgument('car_args', default_value='', description='json: launch arguments of h2h_car_launch.py'),
+        DeclareLaunchArgument('car_delays', default_value='false',
+                              description='car_stack: the delays measured on the car in two parts, localization '
+                                          'and response (CAR_DELAYS above)'),
         DeclareLaunchArgument('fake_joy', default_value='true',
                               description='car_stack: a /joy with the deadman button held (false: publish it yourself)'),
         DeclareLaunchArgument('latency_params', default_value='',

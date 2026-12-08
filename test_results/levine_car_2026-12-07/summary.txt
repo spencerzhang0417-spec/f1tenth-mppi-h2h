@@ -85,7 +85,74 @@ C. levine_2nd_v4 (made on the car, 2026-12-04) is not a line set for corner 2: i
    the apex. make_apex_lines.py now refuses overlapping corners. levine_2nd_v4c2 is that raceline with lines for corner 2
    alone (not rehearsed; its raceline is 0.34 m from the inner wall at s 22-25 and has |kappa| 0.96 at the corner).
 
+D. The delays, as measured on the car, in two parts (h2h_sim_launch.py car_delays:=true, CAR_DELAYS; runs L*, C*).
+   A and B put the whole response into one pure delay (0.2 s from command to steering) and have the pose 0.12 s old.
+   What the bags of 2026-11-02, 11-30 and 12-02 say (README, mppi_node.py latency_hold, latency_node.py):
+     localization   the particle filter's pose is 0.100-0.125 s old, 16 a second. pose_fusion_node.py brings it up to
+                    date with speed + gyro over a lag it is TOLD (h2h_car_launch.py FUSION_NODE lag 0.125): if the
+                    filter's real lag is another, the pose is off along the track by v x the difference.
+     response       pose stamp -> command out 0.084-0.099 s on the Jetson with the head-to-head layer (12-17 commands
+                    a second); command -> servo 0.004 s; servo -> yaw rate 0.07 s of pure delay + a first-order lag of
+                    0.08-0.10 s. The controller compensates a fixed latency_comp 0.19 s.
+   In the simulator: pose_delay 0.12 at 16 Hz | 13 steps a second gated (11 come out), actuation_delay 0.16 (0.085 for
+   the compute time this machine does not need + 0.075), steer_lag 0.09. B's R5 / R6 again with that, then each part
+   off by what a different particle filter or a slower Jetson could add. v_max 3 (L5, L6: 3.5), a_lat 2.5, defender
+   2.5 / 1.5, h2h_pass off, hallway:=true. truthlog.py logs the simulator's own poses: "wall" below is the ego's rear
+   axle to the nearest wall cell, 2-4 m after the apex, where the attacker's line is 0.49-0.54 m from the inner wall.
+
+   run(s)             localization    response               passes  switchback  wall after the apex  car, side by side  nearest the wall
+   L1, L1b            0.12            0.16 + lag 0.09          16       16              0                    0              0.32 m
+   L3                 0.07 (early)    0.16 + 0.09               6        6              0                    0              -
+   L5 (v_max 3.5)     0.12            0.16 + 0.09               8        8              0                    0              -      (in front 10 m on: 7 of 8)
+   L2, L2b            0.17 (late)     0.16 + 0.09              14       14              2                    3              0.22
+   L4, L4b            0.12            0.20 + lag 0.10          14       14              3 (+1 on the straight) 1            0.21
+   L7                 0.17            0.20 + 0.10               8        6        every pass, on the straights too (4-9 contacts a pass)
+   L6, L6b (3.5)      0.17            0.20 + 0.10              12       12        every pass (1-11 a pass)
+   C2                 0.17, fusion lag 0.17   0.16 + 0.09       8        8              0                    0              0.27
+   C1                 0.12            0.20 + 0.10, latency_comp 0.23   8  8             0                    0              0.27
+   C3 (a_lat 2.0)     0.12            0.20 + 0.10               8        8              0                    1              0.18
+
+   10. With the car's delays as measured, in two parts, the result of B stands: 30 switchbacks in 30 passes, nothing
+       touched; gap +1.5 / +1.8 / +1.7 / +1.2 / +0.5 m (decision / turn-in / apex / lines together / 8 m on), closest
+       0.65-0.86 m; 2 of 16 passes at 3 m/s ended behind the defender in FOLLOW (+1.3 m) instead of next to it. With
+       the lag in the steering the ego is past less cleanly at v_max 3.5 than in R6 (7 of 8, not 8 of 8).
+   11. There is no room for a delay that is not the measured one. After the apex the ego is 0.18 m further to the
+       inside than the attacker's line (+0.68-0.70 m from the raceline where the line is +0.50-0.52): it unwinds the
+       steering late. That leaves the rear axle 0.32 m from the inner wall; the contacts the simulator flagged
+       there were with it at 0.25-0.32 m (it is the front corner that touches: the heading counts too).
+       50 ms more in EITHER part and it is at 0.21-0.22 m: the inner wall 2-3 m after the apex in 5 of 28
+       passes at 2.7 m/s, and the two cars touching while side by side 15-17 m after the apex in 4 of 28 (0.33-0.35 m
+       sideways; that is past the plan's stop line). Both parts off: the car does not hold the hallway at all.
+       (The pose: +0.02 m along the track against the true one as measured, -0.09 m with the filter 50 ms later.)
+   12. Each part has its own knob on the car, and each brings it back half way (0 contacts in 8 passes each, nearest
+       the wall 0.27 m; 8 passes do not prove more than that): fusion_params '{"lag": <measured>}' for the
+       localization, params '{"latency_comp": 0.19 + <what is more>}' for the response. A lower a_lat does not (C3:
+       nearer the wall, not further). So both delays are MEASURED on the floor before two cars run: the plan, stage 2.
+   13. More clearance for every line is not the way out: CLEARANCE 0.62 (lines 0.6 m from every wall) leaves the
+       attacker's line +0.09 m of gain in the line set's own estimate. The hallway is 1.7-2.0 m wide.
+
+E. levine_2nd_v4d: the same raceline and defender's line, the attacker's line nearer the defender's (ROOM 0.35, not
+   0.5): +0.30-0.42 m from the raceline 2-4 m after the apex instead of +0.50-0.52, 0.61-0.67 m from the inner wall
+   instead of 0.49-0.54. The line set's own estimate: +1.25 m (v4b +0.88). Same runs as D (D*.txt).
+
+   run   localization   response            passes  switchback  wall after the apex  car, side by side  nearest the wall  elsewhere
+   D1    0.12           0.16 + lag 0.09        8        8              0                    0              0.43 m
+   D5    the same, v_max 3.5                   8        8              0                    0              -             1 x inner wall 7.5 m after the apex, passing
+   D4    0.12           0.20 + lag 0.10        8        8              0                    1              0.21          1 x wall before corner 1 (FOLLOW)
+   D2    0.17           0.16 + 0.09            8        8              0                    2              0.32          1 x wall before corner 1 (FOLLOW)
+
+   14. As measured, the ego is 0.11 m further from the inner wall after the apex (0.43 m, +0.54 m from the raceline)
+       and everything else is as with v4b: gap +1.5 / +2.0 / +1.9 / +1.2 / +0.6 m, closest 0.67-0.81 m, in front
+       10 m on at v_max 3.5 in 7 of 8. No contact at the exit of the corner in 24 passes with the delays off
+       (v4b: 5 in 28). It does not make the rest tolerant of a wrong delay: the cars still touch side by side on
+       the straight (3 of 16), the ego touched the wall on the approach behind the defender twice, and once at
+       3.5 m/s the inner wall while passing. 8 passes a row: a direction, not a rate.
+       v4b stays the plan's line set (82 clean passes: 52 with B's one delay, 30 with the two parts; all the plan's numbers); v4d is the one to change
+       to if the attacker's line alone (stage 3) comes nearer the inner wall after the apex than the plan allows.
+
 Not rehearsed: the car's understeer / latency_split launch options with the switchback; a defender driven by hand
 (off its line, braking elsewhere); a defender that leaves the inside after the switchback has started; v_max 4 on the
 real map; corner 4; the Jetson's step time with the line set loaded (the simulator's step is 10 ms behind a 13 Hz gate).
 One series per row, 5-8 passes each, on a 4-core laptop also running the builds for this.
+Also not: the motor's response to the speed command (the simulator's own), pose noise, and the steering response on
+Levine's floor (the 0.07 s + lag are from the race track's bags).

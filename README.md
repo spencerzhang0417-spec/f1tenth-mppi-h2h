@@ -297,8 +297,15 @@ frame the car localizes in; line set `levine_2nd_v4b` is a raceline for it with 
 corner 2. The same replay on it, with the car's nodes:
 
 ```bash
-scripts/sb_replay.py levine_2nd corner2 --speed 4b --map levine_2nd_0930 --all --approach 11.5 --tail 10 --opp-straight 1.0 --ego-params '{"v_max": 3.0, "a_lat": 2.5, "max_speed": 3.5, "bend_ay": 2.5}' --opp-params '{"a_lat": 1.5, "v_max": 2.5, "max_speed": 3.0}' --launch latency:=true --launch car_stack:=true --launch 'car_args:={"hallway":"true"}'
+scripts/sb_replay.py levine_2nd corner2 --speed 4b --map levine_2nd_0930 --all --approach 11.5 --tail 10 --opp-straight 1.0 --ego-params '{"v_max": 3.0, "a_lat": 2.5, "max_speed": 3.5, "bend_ay": 2.5}' --opp-params '{"a_lat": 1.5, "v_max": 2.5, "max_speed": 3.0}' --launch latency:=true --launch car_stack:=true --launch car_delays:=true --launch h2h_pass:=false --launch 'car_args:={"hallway":"true"}' --launch 'latency_params:={"steer_scale":"1.7:1.10,2.6:0.92,3.5:0.84,4.5:0.83,6.0:0.85","ay_max":4.7}'
 ```
+
+`car_delays:=true` puts the delays measured on the car between the simulator and the car's nodes, in two
+parts (`h2h_sim_launch.py` `CAR_DELAYS`): localization, the particle filter's pose 0.12 s old at 16 Hz;
+response, 13 control steps a second and 0.16 s from the command to the steering + a steering lag of 0.09 s.
+`latency_params` adds the car's understeer and grip limit, and overrides either part
+(`{"pose_delay": 0.17}`: a slower particle filter than the pose fusion is told about). The switchback in
+this hallway has no room for 50 ms more in either part: `test_results/levine_car_2026-12-07/summary.txt`, D.
 
 The plan for the first test of it on the car:
 [test_plans/levine_switchback_2026-12-08.md](test_plans/levine_switchback_2026-12-08.md).
@@ -381,8 +388,9 @@ the line set, 1.3 times slower through corners (`defender_slow:=`), without head
 pass, where the switchback started, the gap through the corner, the closest approach and the speeds.
 Two cars on one network need different `ROS_DOMAIN_ID`s: they both use `/drive` and `/scan`.
 
-`ros2 launch mppi h2h_sim_launch.py car_stack:=true ...` is the rehearsal: the same nodes and
-parameters with the car's topics remapped to the simulated car behind the delays.
+`ros2 launch mppi h2h_sim_launch.py car_stack:=true car_delays:=true ...` is the rehearsal: the same
+nodes and parameters with the car's topics remapped to the simulated car behind the car's delays
+(localization and response, as measured in the bags: `CAR_DELAYS` in that launch file).
 
 ## Where things are
 

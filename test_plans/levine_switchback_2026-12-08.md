@@ -11,7 +11,7 @@ wall, and come out of the corner closer to it than it went in?
 
 The simulator's answer on this map, with the car's nodes behind the car's delays, understeer and grip
 limit (`test_results/levine_car_2026-12-07/`), at `v_max` 3, `a_lat` 2.5, the defender slow in the corner:
-the switchback starts 6-7 m before the apex in every pass with the defender on the inside (52 of 52; 0 of 5
+the switchback starts 6-7 m before the apex in every pass with the defender on the inside (82 of 82; 0 of 5
 with it on the raceline), nothing is touched in any of them, and **the ego
 comes out of the corner behind the defender and on its inside, a little faster (2.6-2.7 against 2.5 m/s).
 It is not past it.**
@@ -21,6 +21,11 @@ the defender where the two lines cross); what it has gained is speed at the exit
 on the straight it stays 1.5 m behind; with the ego at `v_max` 3.5 against 2.5 it is past before corner 3
 (8 of 8). So the measure of the day is **what the car does, the closest
 approach and the speeds out of the corner** (`scripts/sb_report.py`), not "did it overtake".
+
+That is with the delays the car had in November (localization 0.12 s, response 0.09 s of computing +
+0.07 s and a lag of 0.09 s in the steering). **With 50 ms more in either, the simulated ego touched
+the inner wall after the apex in one pass of five**: stage 2d measures both on the floor before two
+cars run, and stage 3 looks at that wall.
 
 Nothing of this has been on the floor. Every stage below has a number from the simulator next to it;
 where the car disagrees, the car is right and the run stops there.
@@ -161,6 +166,23 @@ Twice.
 the exit of corner 2 (understeer): lower `a_lat` by 0.5 and repeat. The day's `a_lat` is the highest
 one that is clean three times; use it everywhere below instead of 2.5.
 
+**2d. The two delays (10 min, one more run alone, then the bag and the log).** The rehearsal has the
+car's delays as measured in November, in two parts, and no room for others: with 50 ms more in either
+part the ego touched the inner wall 2-3 m after the apex in 5 of 28 passes, with both the car did not
+hold the hallway (`summary.txt`, D). So before a second car is on the floor, drive 2b once more
+WITHOUT `h2h:=false` (alone, bag on; that writes `~/h2h_logs/h2h_<time>.csv`) and read both off it:
+
+| Part | Read it with | The rehearsal assumes | If the floor says otherwise |
+| --- | --- | --- | --- |
+| Localization: how old the particle filter's pose is | `python3 scripts/check_pose_fusion.py <bag>`, item 2, `-> lag ... ms` | 100-125 ms (the pose fusion is told 125) | `fusion_params:='{"lag": 0.xxx}'` (the measured one, in seconds) on every launch from here on |
+| Response, the computer: pose stamp to command | `scripts/sb_report.py levine_2nd_v4b corner2`, its line `pose stamp -> command out` | 85-100 ms median, 12-17 commands a second | more by x ms: `params:='{"latency_comp": 0.19 + x}'` (0.23 for 40 ms more). `rviz`/Foxglove off the car's computer first |
+| Response, the steering: command to the car turning | not on the day (0.07 s + a lag of 0.08-0.10 s in every bag of November; it is the servo) | that | - |
+
+In the simulator each of these two settings took a contact rate of 1 in 5 back to 0 in 8 passes, with
+the nearest approach to the inner wall half way back (0.27 m; 0.32 as measured, 0.21 uncorrected). They
+are corrections, not margin (a lower `a_lat` was no help either: the ego came nearer the wall, not
+further). Stage 3 is where the floor shows it: the attacker's line alone, the inner wall after the apex.
+
 ### 3. Alone on each line: are the lines right on this floor? (15 min)
 
 The same car, alone, start mark to stop line, three times each:
@@ -186,6 +208,17 @@ ros2 launch mppi h2h_car_launch.py track:=levine_2nd_v4b hallway:=true sb_corner
 **Stop** if either line touches or nearly touches a wall, or the attacker's line is not faster than
 the defender's: the lines have to be made again ([Line sets](#line-sets)) before a second car is on
 the track.
+
+**The inner wall 2-4 m after the apex, on the attacker's line, is the tightest place of the day.** The
+line is 0.5 m from that wall; the simulated car, with the car's delays, runs 0.18 m inside of the line
+there (it unwinds the steering late) and passes with its rear axle 0.32 m from the wall, which is
+about 15 cm between the body and the wall. With 50 ms more delay than measured it touched. So watch
+that place in all three runs, and in `sb_report.py` the `offset from the raceline`: up to +0.70 m is
+the simulator; **+0.80 m or more, or less than a hand between the car and the wall: change to the
+line set `levine_2nd_v4d`** (`track:=levine_2nd_v4d` everywhere, `check_line_set.py` first). Its
+attacker's line is 0.12 m further from that wall (the simulated car: +0.54 m, rear axle 0.43 m from
+the wall) and the switchback on it came out the same in the simulator (`summary.txt`, E); it has had
+32 passes there, not 80.
 
 ### 4. Seeing the other car (15 min)
 
@@ -285,6 +318,10 @@ attacker's line of corner 2 has no way back to the inside and swings 0.75 m to t
 the apex; the defender's goes 0.56 m to the outside at the apex. `scripts/make_apex_lines.py` now
 refuses to write such a set.
 
+`levine_2nd_v4d` is `levine_2nd_v4b` with the attacker's line nearer the defender's
+(`MAP=levine_2nd_0930 SUFFIX=d KEEP_RACELINE=1 ONLY=s20 ROOM=0.35 scripts/sb_setup_map.sh levine_2nd`
+on a copy of the raceline): 0.61-0.67 m from the inner wall 2-4 m after the apex instead of 0.49-0.54.
+
 If the lines have to be made again on the car (its map has changed, or a line is too close to a wall
 on the floor):
 
@@ -311,9 +348,13 @@ On top of `main` (race day 2026-12-06), all of it for this test:
   picks the corners for `role:=defender` / `attack`, and a corner named there is armed whatever gain the
   line set predicts (the node's threshold is 1.0 m and this corner's estimate 0.88: without it the car
   would only follow, and say so in one start-up line); the pose log (`bend_<time>.csv`) for every role.
-- `mppi/maps/levine_2nd_0930.*`, line sets `levine_2nd_v4b` (use this) and `levine_2nd_v4c2` (the same
-  lines on the raceline of `levine_2nd_v4`, as a fallback if that raceline is the one that has been
-  driven).
+- `mppi/maps/levine_2nd_0930.*`, line sets `levine_2nd_v4b` (use this), `levine_2nd_v4d` (the same
+  raceline and defender's line, the attacker's line 0.12 m further from the inner wall after the apex:
+  stage 3 says when) and `levine_2nd_v4c2` (the lines of v4b on the raceline of `levine_2nd_v4`, as a
+  fallback if that raceline is the one that has been driven).
+- The rehearsal's delays are the car's, in two parts: `h2h_sim_launch.py car_delays:=true`
+  (localization: the pose 0.12 s old; response: 13 steps a second, 0.16 s + a steering lag of 0.09 s).
+  `sb_report.py` prints the log's own `pose stamp -> command out` for stage 2d.
 - `scripts/sb_report.py`, `scripts/check_line_set.py`; `make_apex_lines.py --list`, `--only s<station>`,
   overlap refused; `sb_setup_map.sh` `LIST=1`, `MAP=`; `sb_replay.py --map`.
 - Nothing in `mppi_node.py`, `h2h.py` or the pose fusion is changed.

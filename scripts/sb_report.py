@@ -45,7 +45,7 @@ def load(path, xy):
     rows = list(csv.DictReader(open(path)))
     if not rows:
         sys.exit(f'{path}: empty')
-    out = {k: np.array([num(r, k) for r in rows]) for k in ('t', 'gap', 'd_opp', 'v_opp', 'sb_lead', 'v_cap')}
+    out = {k: np.array([num(r, k) for r in rows]) for k in ('t', 'gap', 'd_opp', 'v_opp', 'sb_lead', 'v_cap', 'age_ms', 'step_ms')}
     if 's_e' in rows[0]:
         out.update(s=np.array([num(r, 's_e') for r in rows]), d=np.array([num(r, 'd_e') for r in rows]),
                    v=np.array([num(r, 'v_e') for r in rows]), state=np.array([r['state'] for r in rows]))
@@ -108,6 +108,17 @@ def main():
     print(f'{path}\n{args.line_set} {c["name"]}: decision stretch s {c["s_decide"][0]:.1f}-{c["s_decide"][1]:.1f} m, turn-in '
           f'{c["s_commit"]:.1f}, apex {c["s_apex"]:.1f}, lines together at {c["s_end"]:.1f} m; '
           f'the line set expects {c["gain_m"]:+.1f} m for equal cars at a_lat {spec["limits"]["a_lat"]}')
+    # the response delay's first part, as this log has it (the simulator's rehearsal assumes the Jetson's
+    # 85-100 ms from the pose's stamp to the command and 12-17 commands a second: h2h_sim_launch.py CAR_DELAYS)
+    moving = g['v'] > 0.5
+    lat = (g['age_ms'] + g['step_ms'])[moving]
+    lat = lat[np.isfinite(lat)]
+    dt = np.diff(g['t'][moving])
+    dt = dt[(dt > 0.0) & (dt < 0.5)]
+    if len(lat) > 10 and len(dt) > 10:
+        print(f'pose stamp -> command out: {np.median(lat):.0f} ms median, {np.percentile(lat, 90):.0f} at the 90th percentile '
+              f'(step alone {np.nanmedian(g["step_ms"][moving]):.0f}); {1.0 / np.median(dt):.1f} commands a second, '
+              f'longest gap {1e3 * dt.max():.0f} ms')
     if not passes:
         print('no pass through this corner in the log')
         return
