@@ -379,6 +379,9 @@ other knobs) and writes a picture of the lines next to them. Look at it before d
 4. `h2h_pass:=false` behind the other car: follows without touching.
 5. `switchback:=false`, then the full launch.
 
+The second car, set up from scratch as the car to be passed (pure pursuit on the defender's line, no
+JAX): [DEFENDER.md](DEFENDER.md), branch `defender`.
+
 The car to be passed can run the same package: `role:=defender` drives the early-apex line of
 the line set, 1.3 times slower through corners (`defender_slow:=`), without head-to-head logic.
 `role:=attack` is one car alone on the late-apex line, to see that line on the floor first;

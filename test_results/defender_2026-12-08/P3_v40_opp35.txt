@@ -1,0 +1,7 @@
+levine_2nd_v4b corner2: both cars at v_max 4.0 m/s, the car ahead covers the inside; launch log levine_sb/out/P3_v40_opp35/sb_replay_181728.log
+pass  1: switchback started, gap +1.5 m before the corner -> +1.7 m after it (not past), contacts 0/0   [0 of 1 in front]
+pass  2: switchback started, gap +1.5 m before the corner -> +1.8 m after it (not past), contacts 0/0   [0 of 2 in front]
+pass  3: switchback started, gap +1.5 m before the corner -> +1.8 m after it (not past), contacts 0/0   [0 of 3 in front]
+pass  4: switchback started, gap +1.5 m before the corner -> +1.7 m after it (not past), contacts 0/0   [0 of 4 in front]
+pass  5: switchback started, gap +1.6 m before the corner -> +1.9 m after it (not past), contacts 0/0   [0 of 5 in front]
+pass  6: switchback started, gap +1.5 m before the corner -> +1.8 m after it (not past), contacts 0/0   [0 of 6 in front]

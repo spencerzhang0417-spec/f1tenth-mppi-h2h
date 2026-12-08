@@ -8,10 +8,23 @@ so several of them are cheap to run next to the ego MPPI.
     max_speed       cap [m/s]
     lateral_offset  [m] drive this far left (+) / right (-) of the raceline
 
-The defending behavior of the final project (cover the inside before a corner, adjustable
-aggressiveness) goes on top of this node.
+The defending behavior is in the line, not in this node: give it the defender's line of a line set
+with the speeds of one pace (scripts/defender_line.py writes <line set>_defender_v<speed>.csv).
+
+On a real car (mppi/launch/defender_launch.py; all off by default, the simulator needs none of it):
+    deadman_button  joy button to hold while driving (-1 = none). Released, or no /joy for
+                    deadman_timeout: speed 0
+    pose_timeout    [s] no pose for this long: speed 0 (0 = off)
+    speed_topic     the car's speed from another Odometry topic (the VESC's /odom) instead of the
+                    pose message's own twist
+    pose_lever      [m] the pose is that of a point this far ahead of the rear axle (the particle
+                    filter's pose is the laser's: 0.27)
+    pose_lag        [s] the pose is this old when it arrives (particle filter: 0.125): the car is
+                    taken to have driven on at its speed, turning as the last command says
+It follows the line and nothing else: it does not see walls, cars or people.
 """
 import os
+import time
 
 import numpy as np
 import rclpy
@@ -21,6 +34,7 @@ from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
+from sensor_msgs.msg import Joy
 
 WB = 0.33  # wheelbase [m]
 
@@ -56,6 +70,14 @@ class Opponent(Node):
         self.declare_parameter('lookahead_time', 0.35)  # [s] lookahead = min + v * time
         self.declare_parameter('max_steer', 0.4189)
         self.declare_parameter('rate', 40.0)            # [Hz] command rate
+        # for a real car (see the head of the file); the defaults change nothing
+        self.declare_parameter('deadman_button', -1)
+        self.declare_parameter('deadman_timeout', 0.3)  # [s]
+        self.declare_parameter('joy_topic', '/joy')
+        self.declare_parameter('pose_timeout', 0.0)     # [s]
+        self.declare_parameter('speed_topic', '')
+        self.declare_parameter('pose_lever', 0.0)       # [m]
+        self.declare_parameter('pose_lag', 0.0)         # [s]
 
         path = self.get_parameter('waypoint_file').value
         if not os.path.isabs(path):
@@ -63,8 +85,19 @@ class Opponent(Node):
         self.wps = load_line(path)
         self.ds = 0.1
         self.pose = None  # (x, y, yaw, v)
+        self.pose_time = None     # time.monotonic() of the newest pose
+        self.speed = None         # from speed_topic
+        self.joy = None           # (time.monotonic() of the newest /joy, deadman button held)
+        self.last_steer = 0.0
+        self.state = ''           # why the car stands, for the log
+        self.deadman = int(self.get_parameter('deadman_button').value)
         qos = QoSProfile(depth=1)
         self.create_subscription(Odometry, self.get_parameter('odom_topic').value, self.odom_cb, qos)
+        if self.get_parameter('speed_topic').value:
+            self.create_subscription(Odometry, self.get_parameter('speed_topic').value, self.speed_cb, qos)
+        if self.deadman >= 0:
+            self.create_subscription(Joy, self.get_parameter('joy_topic').value, self.joy_cb, qos)
+            self.get_logger().info(f'deadman: hold joy button {self.deadman} to drive')
         self.pub = self.create_publisher(AckermannDriveStamped, self.get_parameter('drive_topic').value, 1)
         self.create_timer(1.0 / float(self.get_parameter('rate').value), self.step)
         self.get_logger().info(
@@ -76,11 +109,39 @@ class Opponent(Node):
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
         yaw = np.arctan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y ** 2 + q.z ** 2))
         self.pose = (p.x, p.y, yaw, msg.twist.twist.linear.x)
+        self.pose_time = time.monotonic()
+
+    def speed_cb(self, msg):
+        self.speed = msg.twist.twist.linear.x
+
+    def joy_cb(self, msg):
+        self.joy = (time.monotonic(), len(msg.buttons) > self.deadman and bool(msg.buttons[self.deadman]))
+
+    def stand(self, now):
+        """'' = drive; else why not"""
+        if self.deadman >= 0 and (self.joy is None or not self.joy[1]
+                                  or now - self.joy[0] > float(self.get_parameter('deadman_timeout').value)):
+            return 'deadman not held'
+        timeout = float(self.get_parameter('pose_timeout').value)
+        if timeout > 0.0 and now - self.pose_time > timeout:
+            return f'no pose for {timeout:.2f} s'
+        return ''
 
     def step(self):
         if self.pose is None:
             return
         x, y, yaw, v = self.pose
+        now = time.monotonic()
+        if self.speed is not None:
+            v = self.speed
+        lever, lag = float(self.get_parameter('pose_lever').value), float(self.get_parameter('pose_lag').value)
+        if lever:
+            x, y = x - lever * np.cos(yaw), y - lever * np.sin(yaw)   # the rear axle
+        if lag > 0.0:
+            age = lag + min(now - self.pose_time, 0.2)   # as old as it arrived + the time since
+            turn = v * np.tan(self.last_steer) / WB * age
+            x, y = x + v * age * np.cos(yaw + 0.5 * turn), y + v * age * np.sin(yaw + 0.5 * turn)
+            yaw += turn
         wps, n = self.wps, len(self.wps)
         offset = float(self.get_parameter('lateral_offset').value)
         i0 = int(np.argmin(np.hypot(wps[:, 0] - x, wps[:, 1] - y)))
@@ -99,6 +160,13 @@ class Opponent(Node):
         ahead = (i0 + np.arange(1 + int(max(v, 1.0) * 0.3 / self.ds))) % n
         speed = float(np.min(wps[ahead, 3])) * float(self.get_parameter('speed_scale').value)
         speed = min(speed, float(self.get_parameter('max_speed').value))
+        state = self.stand(now)
+        if state != self.state:
+            self.get_logger().info(f'standing: {state}' if state else 'driving')
+            self.state = state
+        if state:
+            speed = 0.0
+        self.last_steer = steer
 
         msg = AckermannDriveStamped()
         msg.header.stamp = self.get_clock().now().to_msg()

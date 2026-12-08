@@ -1,0 +1,72 @@
+The defender (the second car, the one to be passed) at each top speed. 2026-12-08, simulator only.
+Nothing here ran on a car. DEFENDER.md is the page for the second car; this is where its numbers come from.
+
+NOT in here: the pure-pursuit defender of mppi/launch/defender_launch.py (opponent_node.py on
+<line set>_defender_v<speed>.csv). It was written after these runs and has not been run on its line, in the
+simulator or on a car; the launch file starts and the node loads the file, no more. A is the same line driven by
+the full controller (h2h_car_launch.py role:=defender); B is the attacker's side.
+
+Map levine_2nd_0930 (the frame of the car's levine_2nd map), line set levine_2nd_v4b, corner 2 (apex s 20.2 m).
+
+A. The defender alone with the full controller (MPPI): h2h_car_launch.py role:=defender hallway:=true
+   sb_corners:=corner2 a_lat:=2.5 v_max:=<speed> defender_slow:=<corner_slow>, behind the car's delays in two parts (h2h_sim_launch.py car_stack:=true
+   car_delays:=true: pose 0.12 s old at 16 Hz, 13 steps a second, 0.16 s + a steering lag of 0.09 s), the car's
+   understeer and a grip limit of 4.7 m/s^2 (latency_node.py steer_scale / ay_max). One run per line, from a standing
+   start at s 2: two flying laps, three passes through corner 2. All numbers from the simulator's own poses.
+   "stretch" = station 15.2 to 28.2 m (where the two lines of the line set are apart). "off its line" = sideways
+   distance from the defender's line in that stretch. "body to wall" = the nearest corner of the 0.58 x 0.31 m body
+   to the nearest wall cell of the map, anywhere on the lap.
+
+   speed  corner_slow  laps [s]      stretch [s]  slowest [m/s]  off its line rms / max [m]  body to wall [m]  contacts
+   2.0    1.3          31.9, 31.8    7.16-7.19    1.29-1.30      0.14-0.17 / 0.49            0.22 (s  9.3)     0
+   2.5    1.3          26.9, 27.0    6.25-6.28    1.19-1.34      0.15-0.16 / 0.39            0.18 (s 17.2)     0
+   3.0    1.3          24.4, 24.2    5.78-5.88    1.28-1.31      0.13-0.16 / 0.37            0.18 (s 16.9)     0
+   3.5    1.3          22.8, 22.7    5.54-5.77    1.28-1.31      0.16-0.18 / 0.39            0.16 (s 16.6)     0
+   4.0    1.3          21.8, 21.6    5.42-5.54    1.27-1.31      0.15-0.18 / 0.37            0.16 (s 17.3)     0
+   2.5    1.0          25.4, 25.4    5.65-5.70    1.71-1.79      0.14      / 0.36            0.21 (s 17.0)     0
+   3.0    1.0          22.3, 22.4    5.07-5.32    1.65-1.75      0.14-0.17 / 0.36            0.18 (s 16.9)     0
+   3.0    1.5          26.0, 26.3    6.33-6.43    1.10-1.13      0.14-0.16 / 0.40            0.21 (s 16.8)     0
+
+   The speed profile alone (scripts/defender_line.py, no controller, no delays): lap 31.1 / 26.2 / 23.4 / 21.7 /
+   20.6 s and stretch 6.94 / 6.01 / 5.51 / 5.24 / 5.08 s for 2.0 ... 4.0; slowest 1.31 m/s in each.
+
+   1. Clean at every top speed from 2.0 to 4.0: no contact, the same line and the same speed through the corner.
+      The top speed changes the straights only. There was nothing to tune per speed: the files of the
+      speeds (<line set>_defender_v20 ... v40.csv) have the same cornering.
+   2. Where the car is against its line, corner 2 (d = sideways from the raceline, + = inside; mean of the passes):
+
+        station [m]     15     16     17     18     19     20     21     22     24
+        the line      +0.16  +0.44  +0.62  +0.68  +0.57  +0.04  -0.16  -0.07  -0.05
+        speed 2.0     +0.15  +0.47  +0.62  +0.38  +0.18  -0.03  -0.13  +0.02  -0.02
+        speed 2.5     +0.12  +0.43  +0.70  +0.53  +0.23  +0.01  -0.15  +0.02  +0.19
+        speed 3.5     +0.10  +0.45  +0.71  +0.55  +0.26  +0.01  -0.14  +0.04  +0.29
+
+      It covers the inside as the line does up to 3 m before the apex, then leaves the inner wall 1-2 m earlier
+      than the line (the line's bend at s 19-20 is tighter than the car turns at that speed), is on the line at the
+      apex and wide after it. From 2.5 m/s up it swings 0.08 m further in than the line at s 17: that is the place
+      nearest a wall (the inner one, where the line's centre is 0.42-0.47 m from it). After the corner the faster
+      cars run 0.2-0.3 m to the inside of the raceline at s 23-25 while they accelerate.
+   3. For the attacker's rule "the car ahead is 0.2 m or more inside of the raceline at s 13.5-16.5": the defender is
+      there from s 15.3 on at every speed.
+   4. corner_slow sets the speed in the corner and nothing else: 1.0 -> 1.7 m/s, 1.3 -> 1.3 m/s, 1.5 -> 1.1 m/s.
+
+B. Which attacker gets past which defender. The attacker: the car's nodes and parameters (car_stack, hallway:=true),
+   the car's delays in two parts, understeer and grip limit as in A, a_lat 2.5, h2h_pass off, start 2 m behind. The
+   defender: the simulator's own controller on the defender's line, without delays, cornering 1.5 m/s^2, top speed
+   as given. "after" = the gap 10 m after the two lines are together again (station 38 m; + = the defender is ahead).
+   P1-P4 are of 2026-12-08 (P*.txt); the others of 2026-12-07 (test_results/levine_car_2026-12-07/summary.txt, runs
+   L1 / L1b, L5, R3 / R8).
+
+   run            defender  attacker  passes  switchback  in front  gap before the corner -> after     contact
+   P4             2.0       3.0          6        6          6       +1.3..+1.4 -> -1.8..-2.7             0
+   L1, L1b        2.5       3.0         16       16          1       +1.5 -> next to it or just behind    0
+   L5             2.5       3.5          8        8          7       +1.5..+1.7 -> -0.3..-4.8 (one +1.5)  0
+   R3, R8         3.0       3.0         16       16          0       +1.5 -> +1.5                         0
+   P1             3.0       3.5          6        6          0       +1.5..+1.6 -> +0.5..+1.6             0
+   P2             3.0       4.0          6        6          0       +1.5..+1.7 -> +0.1..+1.8             0
+   P3             3.5       4.0          6        6          0       +1.5..+1.6 -> +1.7..+1.9             0
+
+   5. Finished before corner 3: defender 2.0 against attacker 3.0, defender 2.5 against attacker 3.5. A defender at
+      3.0 or more was not passed, whatever the attacker's top speed up to 4.0 (why more top speed did not help
+      there was not looked at; 6 passes each).
+   6. (R3 / R8 were run with the straight-line pass on and the older single delay of 0.2 s.)
