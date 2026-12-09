@@ -1,0 +1,80 @@
+Switchback on the car, Levine hall 2nd floor, corner 2, 2026-12-09: the starts of the day
+=======================================================================================
+Read off the car the same evening. Sources: the attacker's logs (~/h2h_logs/h2h_20261209_<time>.csv, one
+per start), the node's start-up lines (~/.ros/log), the launch's parameter files (/tmp/launch_params_*,
+left for the six starts from 17:48 on) and the bags (~/f1tenth_ws/bags/run_1209_*).
+Not in the repository: the logs and the bags (the team's drive).
+
+The first day on the cleaned map (levine_2nd_0930): every start printed 'map prior: ... 377180
+wall/unknown' and 'track width 1.46-5.04 m'.
+
+1. The attacker
+---------------
+Ten starts, all with
+    ros2 launch mppi sb_car_launch.py track:=levine_2nd_v4e v_max:=<1.2 | 2.0 | 3.0> params:='{"h2h_sb_wait": true}'
+The top speed is the only parameter that differs between the six starts with a parameter file (compared
+key by key). For the four before 17:48 the line set, the map, the model and the top speed are the node's
+own start-up lines; that h2h_sb_wait was on is the command line of the 17:29 start, taken for the other
+three as well.
+
+  line set          levine_2nd_v4e, switchback armed at corner 2 only
+  pace              a_lat 2.0, a_lon 2.53
+  switchback        h2h_sb_wait on (h2h_sb_wait_gap at its default 0.1 m), h2h_sb_fixed_line and
+                    h2h_sb_no_bend off, h2h_sb_commit on, the timing on (h2h_sb_full_speed off) with
+                    h2h_sb_slow_fix, h2h_sb_margin 0.10 m, h2h_sb_cross_time 0.25 s
+  behind a car      h2h_brake_decel 2.5, pass on the straights on
+  as raced          understeer_k 0.009, understeer_ay 5.4, yaw gains 1.33 / 1.18, latency_comp 0.15 with
+                    latency_hold -1 (the step time), steer_sat_penalty 1.0, steer_sat_ay 8.0
+  hallway           obstacle_wall_margin 0.15, h2h_wall_margin 0.25, h2h_keep_inside off
+  visualize         off: no /mppi/visualization in the bags
+
+2. The starts
+-------------
+The defender's speeds are what the attacker's tracker measured (the speed along the raceline of the car
+it followed: median, while the attacker drove and the gap was 0.3-6 m), NOT that car's settings: those
+are with the defender's operator and are to be put next to this. 'Corner 2' is stations 17-22.5 m, the
+stretch that the file levine_2nd_v4e_defender_v10_s10_z07.csv slows down in.
+
+  start   bag                attacker   defender measured [m/s]    what happened
+                             v_max      straights / corner 2
+  17:29   run_1209_172628    1.2        not tracked                drove 2 s, no car seen
+  17:31   run_1209_172628    1.2        not tracked                drove 4 s, no car seen
+  17:34   (none)             1.2        1.8 for 2 s only           14 s of driving, no switchback, gap never under 2.1 m
+  17:39   (none)             1.2        1.0 / 0.7                  1 switchback, closest 0.10 m, not ahead
+  17:48   run_1209_174834    1.2        1.0 / 0.8                  3 switchbacks (below)
+  18:07   run_1209_180718    2.0        1.9 / 1.3                  1 switchback
+  18:11   run_1209_181049    2.0        1.9 / 1.3                  1 switchback
+  18:13   run_1209_181242    2.0        1.8 / 1.4                  1 switchback
+  18:16   run_1209_181606    3.0        1.8 / 1.4                  1 switchback
+  18:19   run_1209_181606    3.0        2.0 / 1.4                  1 switchback
+
+(17:34 and 17:39 were not recorded in a bag: the csv logs only. The end of the 17:48 start, after 18:04,
+is in run_1209_180428; no switchback there.)
+
+Up to 18:00 the defender is at the pace of the 1.0 / 0.7 m/s file. From 18:07 on it is faster, about 1.9
+on the straights and 1.3-1.4 in the corner, which is what the speed:=2.0 file has (2.0, 1.31 at the
+apex): read off the numbers, not confirmed. The 1.8 m/s of 17:34 is two seconds of tracking.
+
+3. The switchbacks from 17:48 on
+--------------------------------
+Every one started at station 13.6-13.8 m and ran to 25-28 m. Distances are centre to centre along the
+raceline; a car is 0.58 m long, so 'ahead by 0.26 m' is next to the defender with the nose in front, not
+past it.
+
+  start   at         attacker   at the start: gap, attacker, defender   closest             attacker ahead
+                     v_max
+  17:48   17:49:46   1.2        1.4 m, 1.0, 1.0 m/s                     0.68 m              no
+  17:48   17:55:57   1.2        1.6 m, 1.1, 1.3 m/s                     ahead by 0.26 m     yes
+  17:48   18:00:24   1.2        1.6 m, 1.2, 1.1 m/s                     ahead by 0.06 m     yes
+  18:07   18:07:47   2.0        1.9 m, 1.7, 2.2 m/s                     0.52 m              no
+  18:11   18:11:23   2.0        2.4 m, 1.9, 1.4 m/s                     0.50 m              no
+  18:13   18:13:40   2.0        1.6 m, 2.0, 1.8 m/s                     0.85 m              no
+  18:16   18:16:47   3.0        1.7 m, 2.5, 2.6 m/s                     0.88 m              no
+  18:19   18:19:50   3.0        1.8 m, 2.7, 2.2 m/s                     0.62 m              no
+
+The attacker got its nose in front in two of the three switchbacks behind the 1.0 / 0.7 m/s defender,
+and in none of the five behind the faster one, whether its own top speed was 2.0 or 3.0.
+
+Not looked at here: where in the corner each one was decided, the lines the two cars drove, contacts,
+and when the operators released. The numbers above are the log's own columns (state, s_e, gap, v_e,
+v_opp), nothing replayed.
