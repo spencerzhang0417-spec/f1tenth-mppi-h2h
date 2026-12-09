@@ -105,8 +105,15 @@ class Corner:
         # --early-clearance: on the way OUT (from early_out m past the apex) the early line may be this
         # close to a wall, so "the outside wall" it is carried to is nearer than --clearance. Up to
         # there it keeps --clearance like every line (self.keep: those zone points; optimize_corner).
-        self.clr_out = getattr(args, 'early_clearance', 0.0) if kind == 'early' else 0.0
-        self.keep = (to_apex > -args.early_out) if self.clr_out > 0.0 else None
+        self.clr_out = getattr(args, 'early_clearance', 0.0) if kind == 'early' else getattr(args, 'late_clearance', 0.0)
+        if self.clr_out <= 0.0:
+            self.keep = None
+        elif kind == 'early':
+            self.keep = to_apex > -args.early_out
+        else:
+            # --late-clearance: around the apex only (the inside corner); along the walls before
+            # and after it the late line keeps --clearance
+            self.keep = (to_apex > args.release) | (to_apex < -args.exit_from)
         self.clr_in = prob.a.clearance
 
         self.lo, self.hi = np.full(len(self.idx), -np.inf), np.full(len(self.idx), np.inf)
@@ -133,6 +140,12 @@ class Corner:
             # (and at least exit_inside inside of the raceline shortly after the apex)
             m_x = (to_apex <= -args.exit_from) & (to_apex >= -args.exit_to)
             self.lo[m_x] = np.maximum(self.lo, np.minimum(args.exit_inside, room(+1)))[m_x]
+            # --apex-inside: and AT the apex. Left free there the fastest late line is the raceline's
+            # arc or wider; a car that runs wide of its line at the turn-in (understeer, delay) is
+            # then on the outside, in the track of the defender that runs out of its early apex.
+            if getattr(args, 'apex_inside', 0.0) > 0.0:
+                m_a = (to_apex <= args.apex_inside_before) & (to_apex >= -args.exit_from)
+                self.lo[m_a] = np.maximum(self.lo, np.minimum(args.apex_inside, room(+1, self.clr_out or None)))[m_a]
         else:
             # covers the inside on the way in: in by entry_inside from early_from -> early_full m
             # before the apex, free again early_release m before it
@@ -252,6 +265,13 @@ def main():
     ap.add_argument('--release', type=float, default=1.2, help='[m] before the apex: free to cut back to the inside')
     ap.add_argument('--exit-taper', type=float, default=2.0,
                     help='[m] the room to the defender on the way out tapers off over this last part of the late line')
+    ap.add_argument('--apex-inside', type=float, default=0.0,
+                    help='[m] the late line is at least this far inside of the raceline at its apex, from --apex-inside-before\n'
+                         'before the apex of the raceline to --exit-from past it (0 = free: it runs as wide as is fastest)')
+    ap.add_argument('--apex-inside-before', type=float, default=0.3, help='[m] before the apex: ... from here')
+    ap.add_argument('--late-clearance', type=float, default=0.0,
+                    help='[m] the late line to the nearest wall around the apex, from --release before it to --exit-from past it\n'
+                         '(0 = --clearance). Less than --clearance: the late line cuts closer to the inside corner than the raceline')
     ap.add_argument('--exit-inside', type=float, default=0.35, help='[m] inside of the raceline on the way out')
     ap.add_argument('--exit-from', type=float, default=1.0, help='[m] past the apex: inside from here')
     ap.add_argument('--exit-to', type=float, default=2.5, help='[m] past the apex: ... to here')
