@@ -340,7 +340,8 @@ class Tactician:
                  dive_out=0.0, dive_kappa=0.6, dive_gap=2.5, dive_look=3.0, dive_dv=1.0,
                  look_far=0.0, brake_decel=0.0, dv_same_place=False, soft_margin=0.0,
                  finish_slack=0.85, finish_gap=-0.3, keep_inside=False, drop_max=1.5, pace_now=False,
-                 clear_side=0.0, gap_law=True, pass_blend=1.0, sb_full_speed=False):
+                 clear_side=0.0, gap_law=True, pass_blend=1.0, sb_full_speed=False, sb_slow_fix=False,
+                 sb_margin=0.15, sb_cross_time=-1.0):
         self.f = frame
         # Added 2026-12-06 (bag run_1205_215003: 93 s behind cars the ego alone is 0.4+ m/s faster than on
         # 63-88 % of that way, one pass):
@@ -413,6 +414,21 @@ class Tactician:
         # cross (_sb_timing computes and logs, and caps nothing). What still caps the speed is
         # being in line behind that car (_switchback: what the ego can brake in the gap it has).
         self.sb_full_speed = sb_full_speed
+        # True (2026-12-08): the defender's pace in a switchback (sb_slow), as the car showed it --
+        #   not taken while that car gains speed (sb_ego_01, both cars from a standstill on the short
+        #     side: 1 m/s where its line has 3, 'three times slower' for the whole corner, and the ego
+        #     braked to 1 m/s before the turn-in to wait for it);
+        #   1.8 at the most (was 3.0), the range of the defender's profiles;
+        #   a defender that is past the point the ego is timed for has been past it for the time it
+        #     took from there (was: 'is there now', and the ego held back for a car 1-2 m further on).
+        self.sb_slow_fix = sb_slow_fix
+        # What the switchback's timing (_sb_timing) aims for behind the defender:
+        #   sb_margin [m]: where the two lines are a car's width apart, the ego's nose this far behind the
+        #     defender's tail (centre to centre: a car length + this);
+        #   sb_cross_time [s]: where the lines cross, that plus what the ego closes in this time at the
+        #     difference of the two lines' speeds there (< 0: react_time + 0.1, as it was).
+        self.sb_margin = float(sb_margin)
+        self.sb_cross_time = float(sb_cross_time) if sb_cross_time >= 0.0 else self.react_time + 0.1
         self.claim_on, self.claim_dv = claim, claim_dv
         self.pass_min_time, self.brake_look = pass_min_time, brake_look
         self.pass_look, self.pass_path_kappa = pass_look, pass_path_kappa
@@ -1194,7 +1210,10 @@ class Tactician:
         slow = float(np.clip(m['v_def'][io] / max(self.vo_f, 0.5), 0.75, 3.0))   # the defender's pace: 1.25 = 0.8x
         # (its pace in this corner: the slowest it has been against its line's speeds since the
         # switchback started -- at the moment it brakes, the moment alone says 1.0)
-        self.sb_slow = max(self.sb_slow, slow)
+        if not self.sb_slow_fix:
+            self.sb_slow = max(self.sb_slow, slow)
+        elif getattr(tr, 'af', 0.0) < self.pace_accel:
+            self.sb_slow = max(self.sb_slow, min(slow, 1.8))
         prof = self._def_profile()
         if prof is not None and prof[0][io] >= m['v_hi'] and abs(getattr(tr, 'af', 0.0)) < 0.5 and self.t_steady > 0.3:
             # (at a steady speed only. On the 8 m between two corners the profile is at 3.6 m/s
@@ -1230,9 +1249,13 @@ class Tactician:
             # expected at the apex at 2.3: the ego arrived half a second early, sat behind it
             # at 1.5 m/s on a line good for 2.5, and left the corner no faster than it.)
             te_c, clock = self._att_time(ie, ic, v_e, True)
-            to_c, v_def_c = self._def_time(c, io, ic) if float(f.wrap(ic * f.ds - tr.s)) > 0.0 \
-                else (0.0, float(m['v_def'][ic]) / self.sb_slow)
-            early = to_c + (CAR_LENGTH + 0.15) / max(v_def_c, 0.5) - te_c
+            if float(f.wrap(ic * f.ds - tr.s)) > 0.0:
+                to_c, v_def_c = self._def_time(c, io, ic)
+            elif self.sb_slow_fix:
+                to_c, v_def_c = -self._def_time(c, ic, io)[0], float(m['v_def'][ic]) / self.sb_slow
+            else:
+                to_c, v_def_c = 0.0, float(m['v_def'][ic]) / self.sb_slow
+            early = to_c + (CAR_LENGTH + self.sb_margin) / max(v_def_c, 0.5) - te_c
             # ... and at the crossing itself, where the ego turns in across the defender's track,
             # it is still in line behind that car and faster than it: a car length, and what it
             # closes in the time it needs to react. (Levine with the car's delays, 16 laps: at
@@ -1241,7 +1264,7 @@ class Tactician:
             # of the corner 1.7 m behind; at 2.8 m/s and 1.2 m, or 3.05 and 1.4, it was 0.5 m
             # behind and on the inside.)
             v_def_x = self._def_time(c, ix, (ix + 1) % n)[1]
-            l_x = CAR_LENGTH + 0.15 + (self.react_time + 0.1) * max(float(m['v_att'][ix]) - v_def_x, 0.0)
+            l_x = CAR_LENGTH + self.sb_margin + self.sb_cross_time * max(float(m['v_att'][ix]) - v_def_x, 0.0)
             i_l = (ix + int(round(l_x / f.ds))) % n
             if float(f.wrap(i_l * f.ds - tr.s)) > 0.0:
                 early = max(early, self._def_time(c, io, i_l)[0] - te)

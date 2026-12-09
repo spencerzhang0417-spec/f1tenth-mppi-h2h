@@ -1912,6 +1912,14 @@ class MPPI(Node):
         # True: the late-apex line at its own speeds, no dropping back before the corner to be behind the
         # defender where the lines cross (h2h.Tactician sb_full_speed)
         self.declare_parameter('h2h_sb_full_speed', False)
+        # True: the defender's pace in a switchback is not taken while it gains speed, is 1.8 at the most, and a
+        # defender past the point the ego is timed for has been past it for a while (h2h.Tactician sb_slow_fix)
+        self.declare_parameter('h2h_sb_slow_fix', False)
+        # what the timing aims for behind the defender (h2h.Tactician sb_margin, sb_cross_time): nose to tail
+        # [m] where the lines are a car's width apart, and the closing time [s] added where they cross
+        # (-1 = h2h_react_time + 0.1)
+        self.declare_parameter('h2h_sb_margin', 0.15)
+        self.declare_parameter('h2h_sb_cross_time', -1.0)
         # [m] a corner is armed only if the line model predicts that the late-apex line gains at
         # least this much on a car that covers the inside there ('gain_m' of make_apex_lines.py).
         # Where the inside line costs the defender little (a hairpin around a thin island) or
@@ -2008,6 +2016,9 @@ class MPPI(Node):
                                              sb_max_gap=float(gp('h2h_sb_max_gap')), sb_speed=float(gp('h2h_sb_speed')),
                                              sb_commit=bool(gp('h2h_sb_commit')),
                                              sb_full_speed=bool(gp('h2h_sb_full_speed')),
+                                             sb_slow_fix=bool(gp('h2h_sb_slow_fix')),
+                                             sb_margin=float(gp('h2h_sb_margin')),
+                                             sb_cross_time=float(gp('h2h_sb_cross_time')),
                                              claim=bool(gp('h2h_claim')), claim_dv=float(gp('h2h_claim_dv')),
                                              pass_kappa=float(gp('h2h_pass_kappa')),
                                              min_dv=float(gp('h2h_min_dv')) if gp('h2h_pass') else 1e9,

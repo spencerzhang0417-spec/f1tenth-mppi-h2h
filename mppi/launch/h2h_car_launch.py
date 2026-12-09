@@ -156,9 +156,22 @@ H2H_CAR = {
     #   h2h_sb_commit: a started switchback is not given up when the car ahead moves to the outside
     #   h2h_sb_full_speed: the late-apex line at its own speeds, no dropping back on the way in
     # Still braked for: a car the ego is in line behind (h2h_brake_decel), and what the scan sees.
-    # The ego can now be NEXT TO the defender on the outside before the apex, where that car runs wide.
+    # Driven with full speed on 2026-12-08 (sb_ego_02..010, run_1208_194611): behind a slow defender the ego
+    # was at the crossing of the lines together with that car, which was crossing its line 0.85-1.0 m ahead;
+    # it drove straight on for 0.45 s where it should have turned in, and was behind the defender's tail on
+    # the outside (11 cm at the nearest; one contact). So the timing is on again (h2h_sb_full_speed False:
+    # a car length behind the defender where the lines cross, then out on the inside), with the pace it is
+    # timed against corrected (h2h_sb_slow_fix: in sb_ego_01 that pace was what made the ego wait at 1 m/s).
+    # NOT driven yet in this combination.
     'h2h_sb_commit': True,
-    'h2h_sb_full_speed': True,
+    'h2h_sb_full_speed': False,
+    'h2h_sb_slow_fix': True,
+    # 2026-12-08, NOT driven yet: the timing aims closer to the defender -- nose 0.10 m behind its tail where
+    # the lines are a car's width apart (was 0.15), and where they cross 0.25 s of closing on top of that
+    # (was 0.45 s: 1.05 m centre to centre at 0.7 m/s of closing, now 0.86 m). What is left if the defender
+    # brakes there is the cap in line behind it (h2h_brake_decel).
+    'h2h_sb_margin': 0.10,
+    'h2h_sb_cross_time': 0.25,
     'brake_direct': True,
     # 2026-12-06: ... and on the raceline's own reference speed (the car was 2.5 m/s over it before it braked)
     'brake_direct_ref': True,
@@ -315,6 +328,15 @@ HALLWAY = {
     'obstacle_wall_margin': 0.15,
     'h2h_wall_margin': 0.25,
 }
+# hallway:=true and the model's turn: tried and taken out again on 2026-12-08. Constant yaw gains in place of
+# UNDERSTEER (0.85 left; right 1.0, then 0.80), because in left turns at 1-2.5 m/s the car's yaw rate was
+# 0.73-0.93 x the bicycle model's (sb_ego_08, run_1208_194611). With them corner 2 alone was 0.06-0.11 m from
+# the raceline at the apex (0.5-0.6 before), but the straight was not: 0.4-0.6 m left of the line for seconds
+# (run_1208_200303), and out of corner 2 at 2.5-3 m/s a full swing to the inside wall and back across the
+# hallway into the outside one, yaw rate 2.25 rad/s (run_1208_201328; right turns measured there: 0.94-0.97,
+# not 0.80). A model without the tyres' limit (understeer_ay) or the cost on steering beyond it
+# (steer_sat_penalty, in the `h2h` alias of the race) asks for such steering. The race's own model and
+# settings: sb_car_launch.py.
 
 
 def _car_parameters():
