@@ -151,6 +151,14 @@ H2H_CAR = {
     #   (run_1205_210609 T 295: 7.2 m/s into the tail of a car at 3.5 on the straight)
     'h2h_look_far': 10.0,
     'h2h_brake_decel': 2.5,
+    # 2026-12-08, NOT driven yet (bag sb_ego_01: two switchbacks, the ego never closer than 1.0 m behind the
+    # defender's tail, 1.4 m/s at the apex, 2 m behind where the lines part):
+    #   h2h_sb_commit: a started switchback is not given up when the car ahead moves to the outside
+    #   h2h_sb_full_speed: the late-apex line at its own speeds, no dropping back on the way in
+    # Still braked for: a car the ego is in line behind (h2h_brake_decel), and what the scan sees.
+    # The ego can now be NEXT TO the defender on the outside before the apex, where that car runs wide.
+    'h2h_sb_commit': True,
+    'h2h_sb_full_speed': True,
     'brake_direct': True,
     # 2026-12-06: ... and on the raceline's own reference speed (the car was 2.5 m/s over it before it braked)
     'brake_direct_ref': True,

@@ -340,7 +340,7 @@ class Tactician:
                  dive_out=0.0, dive_kappa=0.6, dive_gap=2.5, dive_look=3.0, dive_dv=1.0,
                  look_far=0.0, brake_decel=0.0, dv_same_place=False, soft_margin=0.0,
                  finish_slack=0.85, finish_gap=-0.3, keep_inside=False, drop_max=1.5, pace_now=False,
-                 clear_side=0.0, gap_law=True, pass_blend=1.0):
+                 clear_side=0.0, gap_law=True, pass_blend=1.0, sb_full_speed=False):
         self.f = frame
         # Added 2026-12-06 (bag run_1205_215003: 93 s behind cars the ego alone is 0.4+ m/s faster than on
         # 63-88 % of that way, one pass):
@@ -407,6 +407,12 @@ class Tactician:
         self.corners, self.sb_inside, self.sb_max_gap, self.sb_speed = list(corners), sb_inside, sb_max_gap, sb_speed
         self.sb_give_up = sb_give_up
         self.sb_commit = sb_commit   # True: never give a started switchback up (to test the line itself)
+        # True (2026-12-08, sb_ego_01: held to 1.0-1.7 m/s for 3 m before the turn-in and to 1.2 m/s
+        # before the apex, the ego was 2 m behind where the lines part): the late-apex line at its
+        # own speeds. Nothing is lost on the way in to be behind the defender where the lines
+        # cross (_sb_timing computes and logs, and caps nothing). What still caps the speed is
+        # being in line behind that car (_switchback: what the ego can brake in the gap it has).
+        self.sb_full_speed = sb_full_speed
         self.claim_on, self.claim_dv = claim, claim_dv
         self.pass_min_time, self.brake_look = pass_min_time, brake_look
         self.pass_look, self.pass_path_kappa = pass_look, pass_path_kappa
@@ -913,7 +919,15 @@ class Tactician:
                 # 30-40 deg off the raceline, and the speed along it read 0.9 for a car doing 1.7)
                 v_now = max(min(float(np.hypot(tr.vs, tr.vd)), max(self.vo_f, 0.0) + 0.5), 0.0)
                 room = max(gap - CAR_LENGTH - 0.1, 0.0)
-                cap = float(np.sqrt(v_now ** 2 + 2.0 * self.follow_decel * room))
+                if self.brake_decel > 0.0:
+                    # (2026-12-08, sb_ego_01: at follow_decel 1.0 the ego was never closer than
+                    # 1.0 m behind the defender's tail and came to the turn-in at 1.5 m/s. The
+                    # same law as FOLLOW in line behind a car: what the car brakes at, after
+                    # the time it needs to react.)
+                    room_b = max(room - max(v_e - v_now, 0.0) * self.react_time, 0.0)
+                    cap = v_now + float(np.sqrt(2.0 * self.brake_decel * room_b))
+                else:
+                    cap = float(np.sqrt(v_now ** 2 + 2.0 * self.follow_decel * room))
                 # ... unless that car is on its way out of the ego's path: crossing behind a
                 # defender that runs wide out of its early apex is the switchback itself. Then the
                 # ego may close the gap it has in the time until the two are next to each other.
@@ -1275,8 +1289,9 @@ class Tactician:
                     v_in = 0.5 * (v_in + v_new)
                 # (what is commanded now is driven 0.3 s from now: the speed for where the ego is then)
                 self.sb_vin = v_in
-                self.v_cap = min(self.v_cap, max(float(np.sqrt(
-                    v_in ** 2 + 2.0 * self.sb_brake * max(dist_in - 0.3 * max(v_e, 0.0), 0.0))), 0.6 * max(self.vo_f, 0.0)))
+                if not self.sb_full_speed:
+                    self.v_cap = min(self.v_cap, max(float(np.sqrt(
+                        v_in ** 2 + 2.0 * self.sb_brake * max(dist_in - 0.3 * max(v_e, 0.0), 0.0))), 0.6 * max(self.vo_f, 0.0)))
             if early > 0.0:
                 # The time it is early is lost BEFORE the corner: a speed to hold on the way in,
                 # down to the line's slowest point, and the line's own speeds from there (as fast
@@ -1316,7 +1331,7 @@ class Tactician:
                         max(int(np.searchsorted(clock, hold)) * f.ds, v_e * hold) / (hold + early), float(m['v_att'][ie]))
                 else:
                     cap = self._att_hold(ie, ic, v_e, te_c + early - 0.1)
-                if cap is not None:
+                if cap is not None and not self.sb_full_speed:
                     self.v_cap = min(self.v_cap, max(cap, 0.6 * max(self.vo_f, 0.0)))
 
     def _att_hold(self, ie, i_to, v_e, t_want):

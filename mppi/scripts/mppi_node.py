@@ -1909,6 +1909,9 @@ class MPPI(Node):
         self.declare_parameter('h2h_sb_speed', 0.8)     # entry speed needed, as a fraction of the raceline's
         self.declare_parameter('h2h_sb_corners', '')    # 'corner2' or 'corner1,corner2': only these ('' = all)
         self.declare_parameter('h2h_sb_commit', False)  # True: a started switchback is never given up
+        # True: the late-apex line at its own speeds, no dropping back before the corner to be behind the
+        # defender where the lines cross (h2h.Tactician sb_full_speed)
+        self.declare_parameter('h2h_sb_full_speed', False)
         # [m] a corner is armed only if the line model predicts that the late-apex line gains at
         # least this much on a car that covers the inside there ('gain_m' of make_apex_lines.py).
         # Where the inside line costs the defender little (a hairpin around a thin island) or
@@ -2004,6 +2007,7 @@ class MPPI(Node):
                                              corners=sb_corners, sb_inside=float(gp('h2h_sb_inside')),
                                              sb_max_gap=float(gp('h2h_sb_max_gap')), sb_speed=float(gp('h2h_sb_speed')),
                                              sb_commit=bool(gp('h2h_sb_commit')),
+                                             sb_full_speed=bool(gp('h2h_sb_full_speed')),
                                              claim=bool(gp('h2h_claim')), claim_dv=float(gp('h2h_claim_dv')),
                                              pass_kappa=float(gp('h2h_pass_kappa')),
                                              min_dv=float(gp('h2h_min_dv')) if gp('h2h_pass') else 1e9,
