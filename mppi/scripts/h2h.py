@@ -341,7 +341,7 @@ class Tactician:
                  look_far=0.0, brake_decel=0.0, dv_same_place=False, soft_margin=0.0,
                  finish_slack=0.85, finish_gap=-0.3, keep_inside=False, drop_max=1.5, pace_now=False,
                  clear_side=0.0, gap_law=True, pass_blend=1.0, sb_full_speed=False, sb_slow_fix=False,
-                 sb_margin=0.15, sb_cross_time=-1.0):
+                 sb_margin=0.15, sb_cross_time=-1.0, sb_fixed_line=False, sb_wait=False, sb_wait_gap=0.1, sb_wait_sep=-1.0):
         self.f = frame
         # Added 2026-12-06 (bag run_1205_215003: 93 s behind cars the ego alone is 0.4+ m/s faster than on
         # 63-88 % of that way, one pass):
@@ -429,6 +429,31 @@ class Tactician:
         #     difference of the two lines' speeds there (< 0: react_time + 0.1, as it was).
         self.sb_margin = float(sb_margin)
         self.sb_cross_time = float(sb_cross_time) if sb_cross_time >= 0.0 else self.react_time + 0.1
+        # True (2026-12-09): in a switchback the late-apex line is driven as it was made, from the decision to
+        # where the lines are together again. sb_offsets never replaces it by a lane next to the defender.
+        # (That lane is planned every step from where the car is: past the turn-in nothing brought the car
+        # back to the line it had left, and out of the corner it aimed 0.08-0.14 m further in than the line.
+        # Simulator, levine_2nd_v4e, 6 passes: 0.10-0.12 m outside of the line at the apex, 0.11 m inside of
+        # it 3 m later. The user: once the switchback is decided, the car follows the line that was made.)
+        self.sb_fixed_line = bool(sb_fixed_line)
+        # True (2026-12-09): in a switchback the ego stays behind the defender's tail until it is a car's width
+        # (beside_sep) on the INSIDE of that car, by what it measures and not by what the line model expects:
+        #   - also while the defender is on the inside of the ego, before the lines cross. That car was not
+        #     'in line' then (0.4-0.7 m to the side), nothing but the timing held the ego, and behind a
+        #     defender that braked earlier than its line does the ego came alongside on the OUTSIDE and was
+        #     squeezed into the outside wall at s 20.7 (simulator, defender 0.6-1.0 m/s in the corner:
+        #     5 of 45 passes);
+        #   - without the exception for a defender 'on its way out of the ego's path'. Behind one slower
+        #     than the model's pace the ego closed for a car that had not left: nose into its tail at
+        #     s 20.2-20.8 (9 of 45 passes).
+        self.sb_wait = bool(sb_wait)
+        # ... sb_wait_gap [m] nose to tail while it waits (0.1 as in line behind any car: with it the ego still
+        # touched the defender's rear corner at s 20.1-20.4 in 7 of 30 passes, 0.5-0.6 m centre to centre along
+        # the raceline where 0.68 was asked for: that car is turned 30-40 deg across the ego's nose there,
+        # slows, and what the ego commands acts 0.3 s later), and sb_wait_sep [m] to the inside of the
+        # defender from where it may go (< 0: beside_sep).
+        self.sb_wait_gap = float(sb_wait_gap)
+        self.sb_wait_sep = float(sb_wait_sep) if sb_wait_sep >= 0.0 else float(beside_sep)
         self.claim_on, self.claim_dv = claim, claim_dv
         self.pass_min_time, self.brake_look = pass_min_time, brake_look
         self.pass_look, self.pass_path_kappa = pass_look, pass_path_kappa
@@ -926,7 +951,9 @@ class Tactician:
             # NEXT TO that car (sb_offsets), not along a line that does not know where it is
             self.sb_exit = (tr is not None and not before_commit and -2.0 < gap < 2.5
                             and c['inside'] * (d_e - tr.d) > 0.0)
-            if tr is not None and gap > 0.0 and abs(d_e - tr.d) < self.beside_sep:
+            wait = (self.sb_wait and tr is not None and gap > 0.0
+                    and c['inside'] * (d_e - tr.d) < self.sb_wait_sep)
+            if wait or (tr is not None and gap > 0.0 and abs(d_e - tr.d) < self.beside_sep):
                 # In line behind it (crossing its track from the outside to the inside, or no room
                 # to get next to it): close in only as fast as the ego can still brake. An early
                 # apex ends in a slow exit; the ego came out of the corner 1.4 m/s faster than
@@ -934,7 +961,7 @@ class Tactician:
                 # (its speed over ground, not along the raceline: turning in early it points
                 # 30-40 deg off the raceline, and the speed along it read 0.9 for a car doing 1.7)
                 v_now = max(min(float(np.hypot(tr.vs, tr.vd)), max(self.vo_f, 0.0) + 0.5), 0.0)
-                room = max(gap - CAR_LENGTH - 0.1, 0.0)
+                room = max(gap - CAR_LENGTH - (self.sb_wait_gap if wait else 0.1), 0.0)
                 if self.brake_decel > 0.0:
                     # (2026-12-08, sb_ego_01: at follow_decel 1.0 the ego was never closer than
                     # 1.0 m behind the defender's tail and came to the turn-in at 1.5 m/s. The
@@ -950,7 +977,7 @@ class Tactician:
                 # (Held to the defender's speed here, the ego went through the apex at 1.7 m/s
                 # on a line good for 2.7, came out of the corner slower than the car it was
                 # attacking, and the whole pass was left to the straight.)
-                tau = self._sb_clear_time(c, s_e, d_e, v_e, tr, v_now)
+                tau = None if wait else self._sb_clear_time(c, s_e, d_e, v_e, tr, v_now)
                 if tau is not None:
                     # (what is commanded now is driven `lead` s from now, with the car's delays:
                     # the gap and the time are those of then. Without it the ego came off this cap
@@ -1456,7 +1483,7 @@ class Tactician:
         the ego comes out of the corner lat_sep next to that car and not behind it. The late-apex
         line and the defender's line both end on the raceline; next to each other the cars cannot.
         None: the late-apex line as it is."""
-        if self.state != self.SWITCHBACK or not self.sb_exit or self.target is None:
+        if self.sb_fixed_line or self.state != self.SWITCHBACK or not self.sb_exit or self.target is None:
             return None
         f, side, tr = self.f, self.corner['inside'], self.target
         s_wp = np.arange(f.n) * f.ds

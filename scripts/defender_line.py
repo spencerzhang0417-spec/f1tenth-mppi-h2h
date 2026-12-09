@@ -61,6 +61,9 @@ def main():
     ap.add_argument('--slow', type=float, default=1.3, help='this many times slower through corners than a_lat gives (defender_slow)')
     ap.add_argument('--a-lon', type=float, default=2.53, help='[m/s^2] accelerating / braking')
     ap.add_argument('--v-min', type=float, default=None, help='[m/s] floor of the profile (default: as the launch file, min(1.125, 0.6 v_max))')
+    ap.add_argument('--zone', default='', metavar='FROM,TO,FACTOR',
+                    help="one stretch slower: the speeds between these stations [m] times FACTOR, into and out of it at\n"
+                         "a_lon (as mppi_node.py slow_zone). '17.0,22.5,0.7' = corner 2 of Levine at 0.7 of the pace")
     ap.add_argument('--out', default='', help='csv to write')
     ap.add_argument('--no-write', action='store_true', help='print the numbers only')
     a = ap.parse_args()
@@ -78,6 +81,16 @@ def main():
 
     ds = float(np.mean(np.hypot(*np.diff(base, axis=0).T)))
     lap, s = len(base) * ds, np.arange(len(base)) * ds
+
+    if a.zone:
+        z0, z1, zf = (float(q) for q in a.zone.split(','))
+        v, n = wp[:, 3], len(wp)
+        v[(s - z0) % lap <= (z1 - z0) % lap] *= zf
+        for _ in range(2):
+            for i in range(1, 2 * n):
+                v[i % n] = min(v[i % n], np.sqrt(v[(i - 1) % n] ** 2 + 2.0 * a.a_lon * ds))
+            for i in range(2 * n - 2, -1, -1):
+                v[i % n] = min(v[i % n], np.sqrt(v[(i + 1) % n] ** 2 + 2.0 * a.a_lon * ds))
 
     def seconds(w, s0, s1):
         m = (s - s0) % lap <= (s1 - s0) % lap
@@ -98,10 +111,13 @@ def main():
     if a.no_write:
         return
     tag = f'v{round(a.v_max * 10):02d}' + ('' if abs(a.slow - 1.3) < 1e-6 else f'_s{round(a.slow * 10):02d}')
+    if a.zone:
+        tag += f'_z{round(zf * 10):02d}'
     out = pathlib.Path(a.out) if a.out else WP / f'{a.line_set}_defender_{tag}.csv'
     head = (f"x_m,y_m,yaw_rad,v_mps\n"
             f"defender's line of {a.line_set} ({'early apex in ' + ', '.join(corners) if corners else 'early apex in every corner'}; "
-            f"scripts/defender_line.py): v_max {a.v_max:g}, a_lat {a.a_lat:g} / {a.slow:g}^2 = {a_lat:.2f}, a_lon {a.a_lon:g}, v_min {v_min:.2f}")
+            f"scripts/defender_line.py): v_max {a.v_max:g}, a_lat {a.a_lat:g} / {a.slow:g}^2 = {a_lat:.2f}, a_lon {a.a_lon:g}, v_min {v_min:.2f}"
+            + (f', x {zf:g} from s {z0:g} to {z1:g} m' if a.zone else ''))
     np.savetxt(out, wp, delimiter=',', fmt='%.4f', header=head)
     print(f'  -> {out}')
 

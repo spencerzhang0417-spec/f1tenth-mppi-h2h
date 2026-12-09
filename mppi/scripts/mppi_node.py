@@ -1920,6 +1920,18 @@ class MPPI(Node):
         # (-1 = h2h_react_time + 0.1)
         self.declare_parameter('h2h_sb_margin', 0.15)
         self.declare_parameter('h2h_sb_cross_time', -1.0)
+        # True: in a switchback the late-apex line is driven as it was made (h2h.Tactician sb_fixed_line)
+        self.declare_parameter('h2h_sb_fixed_line', False)
+        # True: in a switchback the scan's detour does not move the reference (shift_ref is skipped in that
+        # state only). The obstacle cost of the plan itself stays: what the scan sees is still not driven
+        # into. Simulator, 2026-12-09: with the defender crossing 1.4 m ahead the detour moved the line
+        # 0.2-0.4 m out for the meter after the apex, in every pass.
+        self.declare_parameter('h2h_sb_no_bend', False)
+        # True: in a switchback the ego stays behind the defender's tail until it is a car's width on the
+        # inside of that car (h2h.Tactician sb_wait)
+        self.declare_parameter('h2h_sb_wait', False)
+        self.declare_parameter('h2h_sb_wait_gap', 0.1)    # [m] nose to tail while it waits
+        self.declare_parameter('h2h_sb_wait_sep', -1.0)   # [m] inside of the defender from where it goes (-1 = beside_sep)
         # [m] a corner is armed only if the line model predicts that the late-apex line gains at
         # least this much on a car that covers the inside there ('gain_m' of make_apex_lines.py).
         # Where the inside line costs the defender little (a hairpin around a thin island) or
@@ -2018,6 +2030,9 @@ class MPPI(Node):
                                              sb_full_speed=bool(gp('h2h_sb_full_speed')),
                                              sb_slow_fix=bool(gp('h2h_sb_slow_fix')),
                                              sb_margin=float(gp('h2h_sb_margin')),
+                                             sb_fixed_line=bool(gp('h2h_sb_fixed_line')),
+                                             sb_wait=bool(gp('h2h_sb_wait')), sb_wait_gap=float(gp('h2h_sb_wait_gap')),
+                                             sb_wait_sep=float(gp('h2h_sb_wait_sep')),
                                              sb_cross_time=float(gp('h2h_sb_cross_time')),
                                              claim=bool(gp('h2h_claim')), claim_dv=float(gp('h2h_claim_dv')),
                                              pass_kappa=float(gp('h2h_pass_kappa')),
@@ -2357,7 +2372,12 @@ class MPPI(Node):
             if float(self.get_parameter('grid_width').value) > 0.0:
                 obs = strip_grid(obs, p.x, p.y, yaw, float(self.get_parameter('grid_width').value), cfg)
             tb = time.perf_counter()
-            if self.get_parameter('shift_ref').value:
+            # added (h2h_sb_no_bend): in a switchback the line is the line
+            sb_line = bool(self.h2h and self.get_parameter('h2h_sb_no_bend').value
+                           and self.h2h_tac.state == self.h2h_tac.SWITCHBACK)
+            if sb_line:
+                self.bend_ok, self.narrow_d, self.bend_vlim, self.prev_bend, self.last_bent_path = True, None, None, None, None
+            if self.get_parameter('shift_ref').value and not sb_line:
                 wps_saved, self.waypoints = self.waypoints, wps  # detours are planned around the line in use
                 try:
                     ref = self.bend_ref(np.asarray(ref, dtype=float), p.x, p.y, yaw, obs,
