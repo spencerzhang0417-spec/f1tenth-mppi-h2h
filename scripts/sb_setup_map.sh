@@ -26,7 +26,8 @@
 # (0.5) from the defender's line and rejoins the raceline 8 m after the apex (AFTER).
 # The defender is a car that DIVES to the inside: it holds the inside wall up to the apex
 # (EARLY_RELEASE 0) and is then carried across to the outside wall (EARLY_WIDE 1 = all the way),
-# where it has to finish turning before it can accelerate. That outward momentum is what a
+# where it has to finish turning before it can accelerate. "The outside wall" is CLEARANCE from it,
+# like every line; EARLY_CLEARANCE=0.3 lets the defender alone run out closer to the wall than that. That outward momentum is what a
 # switchback uses: the attacker turns late and comes out underneath it.
 #
 # Levine: the default corners are 2 and 4, the second corner of each short side. The switchback
@@ -62,6 +63,6 @@ for v in ${SPEEDS:-4}; do
       --early-after ${EARLY_AFTER:-7} --after ${AFTER:-8} --exit-taper ${EXIT_TAPER:-4} \
       --before ${BEFORE:-5} --ramp-from ${RAMP_FROM:-4} --ramp-to ${RAMP_TO:-2.5} \
       --early-wide-from ${EARLY_WIDE_FROM:-1.5} --early-wide-to ${EARLY_WIDE_TO:-2.8} --early-wide-max ${EARLY_WIDE_MAX:-9} \
-      --early-release=${EARLY_RELEASE:-0.0} --early-wide ${EARLY_WIDE:-1.0} \
+      --early-release=${EARLY_RELEASE:-0.0} --early-wide ${EARLY_WIDE:-1.0} --early-clearance ${EARLY_CLEARANCE:-0} \
       --exit-inside 0 --gap 1.5 | grep -v "hugs the inside\|^wrote\|^$"
 done

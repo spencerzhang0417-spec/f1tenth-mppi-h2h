@@ -92,14 +92,22 @@ class Corner:
         yaw = lines.heading(xy)
         dd = np.arange(0.0, 3.0, 0.02)
 
-        def room(side):
+        def room(side, clearance=None):
             """free distance from the raceline towards side (+1 inside, -1 outside), per zone point"""
+            clearance = prob.a.clearance if clearance is None else clearance
             out = np.empty(len(self.idx))
             for j, i in enumerate(self.idx):
                 p = np.c_[xy[i, 0] - side * inside * dd * np.sin(yaw[i]), xy[i, 1] + side * inside * dd * np.cos(yaw[i])]
                 c = prob.clearance(p)
-                out[j] = dd[np.argmax(c < prob.a.clearance)] if (c < prob.a.clearance).any() else dd[-1]
+                out[j] = dd[np.argmax(c < clearance)] if (c < clearance).any() else dd[-1]
             return np.maximum(out - 0.03, 0.0)   # never ask for more than the track has
+
+        # --early-clearance: on the way OUT (from early_out m past the apex) the early line may be this
+        # close to a wall, so "the outside wall" it is carried to is nearer than --clearance. Up to
+        # there it keeps --clearance like every line (self.keep: those zone points; optimize_corner).
+        self.clr_out = getattr(args, 'early_clearance', 0.0) if kind == 'early' else 0.0
+        self.keep = (to_apex > -args.early_out) if self.clr_out > 0.0 else None
+        self.clr_in = prob.a.clearance
 
         self.lo, self.hi = np.full(len(self.idx), -np.inf), np.full(len(self.idx), np.inf)
         if kind == 'late':
@@ -152,7 +160,7 @@ class Corner:
                 m_w = (to_apex <= -args.early_wide_from) & (to_apex >= -args.early_wide_to)
                 # (not further than early_wide_max: where a side corridor opens on the outside of
                 # the corner, "the outside wall" is meters away, down that corridor)
-                self.hi[m_w] = -np.minimum(args.early_wide * room(-1), args.early_wide_max)[m_w]
+                self.hi[m_w] = -np.minimum(args.early_wide * room(-1, self.clr_out or None), args.early_wide_max)[m_w]
 
     def offsets(self, knots_rel, values):
         """offsets for the whole lap from knot values inside the zone (zero at both ends)"""
@@ -172,7 +180,18 @@ def optimize_corner(prob, xy, corner, args):
 
     def cost(dd):
         v = corner.violation(dd)
-        return prob.cost(lines.offset_line(xy, dd)) + args.w_room * float(np.sum(v ** 2) * corner.ds)
+        line = lines.offset_line(xy, dd)
+        if corner.keep is None:
+            return prob.cost(line) + args.w_room * float(np.sum(v ** 2) * corner.ds)
+        # --early-clearance: the wall penalty at the lower clearance everywhere, and at the usual
+        # one on the way in and through the apex
+        args.clearance = corner.clr_out
+        try:
+            c = prob.cost(line)
+        finally:
+            args.clearance = corner.clr_in
+        short = np.maximum(corner.clr_in - prob.clearance(line[corner.idx[corner.keep]]), 0.0)
+        return c + args.w_wall * float(np.sum(short ** 2) * corner.ds) + args.w_room * float(np.sum(v ** 2) * corner.ds)
 
     best = cost(d)
     for spacing in (2.0, 1.0, 0.6):                    # coarse to fine, as in optimize_raceline.py
@@ -249,6 +268,9 @@ def main():
     ap.add_argument('--early-wide-max', type=float, default=9.0, help='[m] ... but not further than this from the raceline')
     ap.add_argument('--early-wide-from', type=float, default=1.5, help='[m] past the apex: carried wide from here')
     ap.add_argument('--early-wide-to', type=float, default=2.8, help='[m] past the apex: ... to here')
+    ap.add_argument('--early-clearance', type=float, default=0.0,
+                    help="[m] the early line to the nearest wall on the way out, from --early-out past the apex (0 = --clearance).\n"
+                         "Less than --clearance: the defender runs out closer to the outside wall than the other lines may")
     ap.add_argument('--early-after', type=float, default=0.0,
                     help='[m] the early line is back on the raceline this far after the apex (0 = as --after)')
     ap.add_argument('--gap', type=float, default=1.5, help='[m] attacker behind the defender, for the comparison')
