@@ -1,5 +1,12 @@
 # Switchback on the car: Levine hall, 2nd floor, corner 2
 
+> **2026-12-09, after the test.** The car's particle filter loaded the raw SLAM map, and this plan
+> did not say otherwise. `mppi_node.py` takes its single unknown cells as walls; 11 of them stand at
+> the exit of corner 2 on the inside, and no switchback came out there. The car needs
+> `mppi/maps/levine_2nd_0930` (those cells set free). What the logs, the bags and the simulator
+> showed: [test_results/levine_car_2026-12-08/summary.txt](../test_results/levine_car_2026-12-08/summary.txt).
+> The steps below are corrected for it.
+
 Test plan for 2026-12-08. Branch `switchback-test-corners` = `main` as raced on 2026-12-06 + what is
 listed under [What is new on this branch](#what-is-new-on-this-branch).
 
@@ -40,7 +47,7 @@ where the car disagrees, the car is right and the run stops there.
   open corridor right where the two lines split: not for a first test. Corners 1 and 3 lead into an 8 m
   straight.
 - **Line set `levine_2nd_v4b`**: a raceline optimized again on the SLAM map of 2026-09-30
-  (`mppi/maps/levine_2nd_0930`, the frame of the car's `levine_2nd` map), with switchback lines for
+  (`mppi/maps/levine_2nd_0930`, the map the car's particle filter must load), with switchback lines for
   corner 2 only. `levine_2nd_v4` (made on the car on 2026-12-04) must not be used for this: see
   [Line sets](#line-sets).
 - Stations along the raceline [m]: corner 1 apex 12.0, decision stretch 13.5-16.5, turn-in 19.2,
@@ -71,15 +78,19 @@ cd ~/<workspace>/src/<this repository> && git fetch && git checkout switchback-t
 colcon build --packages-select mppi && source install/setup.bash
 ```
 
-1. **The line set fits the car's map** (the map the particle filter loads, wherever it is on the car):
+1. **The car's particle filter loads `mppi/maps/levine_2nd_0930`**, the SLAM map with its single
+   unknown cells inside the hallway set free. Not the raw SLAM map (`levine_2nd_slam_0930`, the Drive's
+   `map.pgm`, the car's old `levine_2nd`): the node takes unknown cells as walls. Copy the `.pgm` and
+   the `.yaml` to where the particle filter reads its maps and set its map name. Then the lines, with
+   the distance the car keeps from walls (`obs_radius` 0.24 + `bend_extra` 0.10 m):
 
    ```bash
-   scripts/check_line_set.py <path to>/levine_2nd.yaml levine_2nd_v4b
+   scripts/check_line_set.py mppi/maps/levine_2nd_0930.yaml levine_2nd_v4b --min 0.34
    ```
 
-   It must say `ok`: every line on free cells, nowhere closer than 0.25 m to a wall (on the Drive
-   copy of the map: 0.39-0.43 m). If it does not, the car's map is not the map of 2026-09-30 any more:
-   make the lines again on the car's map (two commands, [Line sets](#line-sets)) and check again.
+   It must say `ok` for the raceline and the attacker's line. After the start, the node's own lines
+   must read `map prior: ... 377180 wall/unknown` and `track width 1.46-5.04 m`; `377606` and
+   `0.72-5.00 m` are the raw map: stop.
 2. `ros2 launch mppi h2h_car_launch.py --show-args` lists `hallway` and `role` with `attack`.
 3. Battery of both cars, the pad's left trigger (deadman, button 8), a tape measure, tape.
 
@@ -323,7 +334,8 @@ refuses to write such a set.
 on a copy of the raceline): 0.61-0.67 m from the inner wall 2-4 m after the apex instead of 0.49-0.54.
 
 If the lines have to be made again on the car (its map has changed, or a line is too close to a wall
-on the floor):
+on the floor), make them on a map without single unknown cells in the hallway (the tools and the node
+take unknown as wall), and let the particle filter load that same file:
 
 ```bash
 cp <path to>/levine_2nd.yaml <path to>/levine_2nd.pgm mppi/maps/

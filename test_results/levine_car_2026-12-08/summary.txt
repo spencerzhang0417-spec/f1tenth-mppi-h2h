@@ -1,0 +1,84 @@
+Switchback on the car, Levine hall 2nd floor, corner 2, 2026-12-08: why it did not work
+======================================================================================
+Looked at on 2026-12-09, off the car. Sources: the car's logs (h2h_<time>.csv, bend_<time>.csv, 14 runs
+18:32-20:23), its bags (sb_ego_01 ... 010, run_1208_*), and the simulator on this laptop.
+Not in the repository: the logs and bags themselves (the team's drive), the simulator outputs
+(~/sim_ws/levine_sb/out/M*, N*, S* on the laptop).
+
+Result of the day: 11 switchbacks started, none came out of the corner on the inside of the defender.
+
+1. The map (confirmed)
+----------------------
+The car's particle filter had the raw SLAM map of 2026-09-30 (the node's start-up lines in the bags:
+'map prior: 825 x 515 cells, 377606 wall/unknown', 'track width 0.72-5.00 m'; mppi/maps/levine_2nd_slam_0930
+gives exactly these, the cleaned mppi/maps/levine_2nd_0930 gives 377180 and 1.46-5.04 m).
+mppi_node.py takes unknown cells as walls. The raw map has 426 single unknown cells inside the hallway;
+11 of them at the exit of corner 2, stations 22.3-24.2 m, 0.19-0.34 m to the inside of the raceline, and
+one 0.05 m from the raceline at 29.4 m. Nothing stands there: of 1876 laser beams aimed at the 11 cells in
+bag run_1208_200303, 1832 went through and none ended at one. The Drive's map.pgm has them (value 205).
+
+The car keeps obs_radius 0.24 + bend_extra 0.10 = 0.34 m from walls (start-up line in the bags).
+Closest wall or unknown cell, stations 17-26 m [m]:
+                     cleaned map    raw map
+  raceline              0.45         0.21
+  v4b attacker's line   0.45         0.18
+  v4e attacker's line   0.45         0.10
+  v4f attacker's line   0.29         0.05
+
+The node's own grid and detour planner on the map alone (a scan that sees nothing, the car on the line at
+2.5 m/s), offset of the plan from the line at stations 20.5-24 m [m], - = to the outside:
+                     cleaned map    raw map         the car's logs (median, 10 switchbacks)
+  raceline              0           -0.1            -0.10 (alone)
+  v4b attacker's line   0           -0.3 ... -0.6   -0.5 ... -0.6
+  v4e attacker's line   0           -0.3 ... -0.8   -0.4 ... -0.5
+  v4f attacker's line  -0.3         -0.4 ... -0.5   -0.4
+Replay of bag run_1208_200303 (scripts/replay_bend.py): with the raw map the replay agrees with the car on
+free / not free in 88.9 % of the steps, with the cleaned map in 73.1 %.
+
+Simulator, the car's nodes and delays, levine_2nd_v4b, defender 2.5 / ego 3.0 m/s, start gap 2 m,
+6 passes each; gap to the defender before -> after the corner:
+  cleaned map   1.5 -> 0.1 ... 0.2 m, out on the inside (+0.6 m from the raceline at 22 m)   6 of 6
+  raw map       1.5 -> 1.3 ... 1.4 m, never on the inside (-0.03 m at 22 m)                  5 of 6
+In neither was the ego in front after the corner: the corner gives back about 1.3 m.
+
+2. Full speed (h2h_sb_full_speed, the runs 18:58-19:34)
+-------------------------------------------------------
+Sideways position from the raceline [m], v4b, medians:
+  station                              19.0   19.5   20.0   20.5    gap at the apex
+  simulator, raw map (18 passes)      -0.14  -0.23  -0.28  -0.30    1.7 m
+  car, timing on (18:32, 2 passes)    -0.19  -0.22  -0.31  -0.35    1.8 m
+  car, full speed (5 runs)            -0.20  -0.37  -0.44  -0.48    0.9 m
+With the timing on, the car is where the simulator is on the same map, within 0.05 m (two passes).
+At full speed it arrives at station 18 m at 2.85 m/s (2.0 with the timing), is 0.6-0.9 m behind the
+defender's tail at the apex, in its track, another 0.15 m out, and is held by the cap for a car in line
+(1.2-1.6 m/s at 20.5-21 m). Speed or closeness: not separated.
+
+3. Looked at and not the cause
+------------------------------
+  the car's steering   yaw rate / (v tan(steer 0.15 s earlier) / 0.33) in corner 2: car 0.92 (13 passes,
+                       0.74-1.04), simulator 0.92-1.00, measured the same way. Steering never at its
+                       limit (0.14-0.20 rad mean, limit 0.41 left).
+  the model's gains    car: left x1.07 (sb_ego_01, 08), later the understeer model, x1.20 at 2 m/s
+                       (run_1208_194611, 202151); h2h_sim_launch.py sets 1.0. In the simulator with the
+                       car's values the line moves 0.02-0.05 m; results as above on both maps.
+  localization noise   latency_node pose_noise 0.025 m / 0.022 rad gives the car's own figures (correction
+                       per pose 5.1 cm rms, car 2.5-6.5; scan yaw fix 1.2 deg rms, car 1.0-3.1). The median
+                       line is the same to 0.03 m; the passes scatter 0.1-0.2 m; on the cleaned map the
+                       corner gives the gap back in 5 of 6 (at twice the noise: 4 of 6).
+                       A constant offset of the localization cannot be put into the simulator: not tried.
+
+4. Line set levine_2nd_v4f
+--------------------------
+Its attacker's line is 0.29 m from the inside corner at the apex, less than the 0.34 m the car keeps: the
+planner moves it 0.3 m out on the cleaned map too (table above). scripts/check_line_set.py --min 0.34 on
+the cleaned map: v4b ok; v4e ok for the raceline and the attacker's line (its defender's line is 0.32 m
+from the outside wall); v4f NOT OK for the attacker's line.
+
+5. For the next test on the car (none of it driven yet)
+-------------------------------------------------------
+  - the particle filter of both cars loads mppi/maps/levine_2nd_0930; the node must print 377180
+  - line set levine_2nd_v4b (the one rehearsed) or levine_2nd_v4e, not levine_2nd_v4f
+  - the timing on (h2h_sb_full_speed false, the launch file's value since 9249153)
+
+corner2_unknown_cells.svg: the corner on the map, the 11 cells and the 0.34 m around them, the v4b
+attacker's line, the car's path in the 19:23 run, and the simulator's path on either map.

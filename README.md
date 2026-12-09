@@ -292,8 +292,10 @@ of the corner on the inside with the 23 m straight ahead of it. `--opp-pace` is 
 the car ahead (1 = equal). `mppi/waypoints/levine_v4_raceline_earlyapex.csv` is the defender's
 line as a whole lap, for an opponent car that should cover the inside.
 
-The real hallway: `mppi/maps/levine_2nd_0930` is the team's SLAM map of the 2nd floor (2026-09-30), the
-frame the car localizes in; line set `levine_2nd_v4b` is a raceline for it with switchback lines for
+The real hallway: `mppi/maps/levine_2nd_0930` is the team's SLAM map of the 2nd floor (2026-09-30) with
+its single unknown cells inside the hallway set free. The car's particle filter must load this file, not
+the raw map next to it (`levine_2nd_slam_0930`): the node takes unknown cells as walls, and on 2026-12-08
+that closed the inside of corner 2's exit (`test_results/levine_car_2026-12-08/summary.txt`); line set `levine_2nd_v4b` is a raceline for it with switchback lines for
 corner 2. The same replay on it, with the car's nodes:
 
 ```bash
@@ -356,7 +358,7 @@ cp <map>.yaml <map>.pgm mppi/maps/                       # the map from the car
 python3 scripts/lap_from_bag.py <bag of one lap> mppi/maps/<map>_centerline.csv
 LIST=1 scripts/sb_setup_map.sh <map>                     # the corners it finds: name, station, side
 SUFFIX=all ONLY=corner1,corner2 scripts/sb_setup_map.sh <map>          # -> <map>_v4all
-scripts/check_line_set.py <the particle filter's map>.yaml <map>_v4all  # every line clear of its walls?
+scripts/check_line_set.py <the particle filter's map>.yaml <map>_v4all --min 0.34  # every line clear of its walls? (unknown cells count as walls, for the node too)
 colcon build --packages-select mppi                      # on the car, after copying mppi/waypoints
 ```
 

@@ -50,27 +50,45 @@ cd ~/<workspace> && colcon build --packages-select mppi && source install/setup.
 The package is called `mppi`. If the car already has a package of that name (the class lab 8),
 rename or remove that one first.
 
-**3. The map: the same one as the attacker.** The line is coordinates in the frame of one map, the
+**3. The map: `levine_2nd_0930`, on both cars.** The line is coordinates in the frame of one map, the
 team's SLAM map of Levine hall, 2nd floor, of 2026-09-30. Both cars' particle filters must load the
-same file. It is in the repository twice (same frame, same walls):
+same file, and it must be the cleaned one:
 
 | In `mppi/maps/` | What |
 | --- | --- |
-| `levine_2nd_0930.pgm` / `.yaml` | the SLAM map with 426 single unknown cells inside the hallway set free. The lines were made and checked on this one |
-| `levine_2nd_slam_0930.pgm` / `.yaml` | the SLAM map exactly as it came out |
+| `levine_2nd_0930.pgm` / `.yaml` | **the map for the cars.** The SLAM map with its 426 single unknown cells inside the hallway set free; nothing else differs. The lines were made and checked on this one |
+| `levine_2nd_slam_0930.pgm` / `.yaml` | the SLAM map exactly as it came out. **Not for a car**, kept as a record |
 
-Point the particle filter's map server at one of them, the one the first car uses (its `levine_2nd`
-is on that car only: if it is neither of these, copy it from there). Then:
+Why: `mppi_node.py` takes unknown cells as walls, in its obstacle grid and in the track width. On the
+raw map 11 such cells stand in the middle of the hallway at the exit of corner 2, 0.19-0.34 m inside of
+the raceline, and one 0.05 m from the raceline at station 29.4 m. The laser sees nothing there (1832 of
+1876 beams aimed at them went through). The attacker drove with the raw map on 2026-12-08: the way out
+on the inside was closed in every switchback
+([test_results/levine_car_2026-12-08/summary.txt](test_results/levine_car_2026-12-08/summary.txt)).
+An earlier version of this page said either file would do. That was wrong.
+
+Copy both files into the folder the particle filter reads its maps from, set its map name to
+`levine_2nd_0930`, build that package again if it installs its maps, and start it. (Where that folder
+is and how the name is set is the car's own particle filter setup, not part of this repository; on
+car 5 the maps were in `~/f1tenth_ws/src/particle_filter/maps/`.) Then check the lines, with the
+distance the attacker keeps from walls (`obs_radius` 0.24 + `bend_extra` 0.10 m):
 
 ```bash
-scripts/check_line_set.py mppi/maps/levine_2nd_0930.yaml levine_2nd_v4b
+scripts/check_line_set.py mppi/maps/levine_2nd_0930.yaml levine_2nd_v4b --min 0.34
 ```
 
-It must say `ok` (every line on free cells, nowhere closer than 0.25 m to a wall; needs `numpy`,
-`scipy`, `PyYAML`). On the untouched SLAM map it says `NOT OK`, 0.05 m from a wall at station 29.4 m:
-that is one of the single unknown cells in the middle of the hallway, not a wall. With a map in
-another frame the car drives the line somewhere else in the building, and nothing stops it. Look at
-the pose on the map before every start.
+It must say `ok` for the raceline and the attacker's line (needs `numpy`, `scipy`, `PyYAML`). The
+defender's line of `levine_2nd_v4e` is 0.32 m from the outside wall and is marked: that line is driven
+by pure pursuit, which reads no laser and has no such distance. With a map in another frame the car
+drives the line somewhere else in the building, and nothing stops it. Look at the pose on the map
+before every start.
+
+On the attacker, the node says at start-up which map it got:
+
+```
+map prior: 825 x 515 cells at 0.05 m, 377180 wall/unknown        <- levine_2nd_0930 (raw map: 377606)
+head-to-head map: ... track width 1.46-5.04 m                    <- (raw map: 0.72-5.00 m)
+```
 
 **4. What differs from car to car.** The launch file's numbers are the first car's (car 5). Each has
 an argument:

@@ -24,6 +24,12 @@ defender's pace as corrected (h2h_sb_slow_fix), aiming 0.10 m behind its tail an
 at the crossing (h2h_sb_margin, h2h_sb_cross_time); in line behind the defender the cap of
 h2h_brake_decel 2.5.
 
+The map (2026-12-09): the particle filter must load mppi/maps/levine_2nd_0930, not the raw SLAM map; the
+node then prints 'map prior: ... 377180 wall/unknown' (DEFENDER.md, step 3). And the default line set here,
+levine_2nd_v4f, has its attacker's line 0.29 m from the inside corner at the apex, less than the 0.34 m the
+car keeps from walls: the node's own detour planner, run off line on the cleaned map, moves it 0.3 m out.
+Not driven on the cleaned map. Until it is: track:=levine_2nd_v4e or levine_2nd_v4b.
+
 The defender (the second car) drives the same defender's line from the line set levine_2nd_v4e:
     ros2 launch mppi defender_launch.py track:=levine_2nd_v4e speed:=2.0
 """
