@@ -1,0 +1,137 @@
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876214.919201367] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.40 -> +0.40 -> +1.10 m, closest 0.52 m, contacts 0/0
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876240.246871979] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           ok                 trigger True  gap +2.10 -> -1.20 -> -2.00 m, closest 0.48 m, contacts 0/0, in front +6.0 m after the apex
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_1/sbt_a_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876265.385693459] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           FAIL               trigger False gap +1.40 -> +1.20 -> +1.30 m, closest 0.55 m, contacts 1/1
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876290.668449534] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           ok (not armed)     trigger False gap +2.10 -> +2.30 -> +2.40 m, closest 1.53 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_1/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876316.145780312] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.80 -> +1.90 m, closest 1.54 m, contacts 0/0
+[WARN] [1796876341.214717889] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +2.20 -> +1.60 -> +1.70 m, closest 1.03 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_1/sbt_c_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876367.391933307] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           ok (not armed)     trigger False gap +1.60 -> +3.40 -> +3.50 m, closest 1.55 m, contacts 0/0
+[WARN] [1796876405.113283858] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           ok (not armed)     trigger False gap +1.70 -> +2.30 -> +2.10 m, closest 0.99 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_1/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876431.523906443] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           ok                 trigger True  gap +1.30 -> -1.10 -> -3.60 m, closest 0.57 m, contacts 0/0, in front +5.5 m after the apex
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876456.695886527] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           not past           trigger True  gap +2.20 -> +0.30 -> +1.40 m, closest 0.42 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_2/sbt_a_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876482.041607445] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           FAIL               trigger False gap +1.30 -> -13.90 -> -16.40 m, closest 0.56 m, contacts 3/2, in front -5.2 m after the apex
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876512.390569402] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           ok (not armed)     trigger False gap +2.00 -> +2.10 -> +2.10 m, closest 1.55 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_2/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876537.876537838] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.80 -> +1.80 m, closest 1.53 m, contacts 0/0
+[WARN] [1796876563.132036395] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.70 -> +1.40 -> +1.50 m, closest 1.02 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_2/sbt_c_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876589.035668823] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           ok (not armed)     trigger False gap +2.00 -> +3.30 -> +3.30 m, closest 1.59 m, contacts 0/0
+[WARN] [1796876614.416861318] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           ok (not armed)     trigger False gap +1.70 -> +2.40 -> +2.20 m, closest 1.03 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_2/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876640.468759689] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           ok                 trigger True  gap +1.40 -> -1.00 -> -1.90 m, closest 0.51 m, contacts 0/0, in front +6.0 m after the apex
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876665.815125033] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           not past           trigger True  gap +2.10 -> +0.20 -> +0.60 m, closest 0.47 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_3/sbt_a_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876691.054689143] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           FAIL               trigger False gap +1.40 -> -2.40 -> -4.00 m, closest 0.35 m, contacts 2/2, in front +3.6 m after the apex
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876716.173671578] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           ok (not armed)     trigger False gap +2.10 -> +2.30 -> +2.40 m, closest 1.57 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_3/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876741.675751435] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.70 -> +1.70 m, closest 1.51 m, contacts 0/0
+[WARN] [1796876766.710060681] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.90 -> +2.00 -> +1.80 m, closest 1.01 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_3/sbt_c_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876792.754661259] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           ok (not armed)     trigger False gap +1.80 -> +3.20 -> +3.20 m, closest 1.64 m, contacts 0/0
+[WARN] [1796876818.089953813] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           ok (not armed)     trigger False gap +1.60 -> +2.10 -> +1.90 m, closest 1.28 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_3/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876844.121616726] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           FAIL (contact)     trigger True  gap +1.30 -> +5.10 -> +5.70 m, closest 0.34 m, contacts 2/2
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876878.987425279] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           not past           trigger True  gap +2.70 -> +0.40 -> +1.20 m, closest 0.57 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_4/sbt_a_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+[WARN] [1796876906.161100986] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v5_tight_wide_defend_1           FAIL               trigger False gap +1.40 -> +1.20 -> +1.40 m, closest 0.55 m, contacts 1/1
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876932.981086181] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_a_v6_tight_wide_defend_1           ok (not armed)     trigger False gap +2.10 -> +2.30 -> +2.40 m, closest 1.55 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_4/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796876960.408100710] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.80 -> +1.80 m, closest 1.50 m, contacts 0/0
+[WARN] [1796876985.582123025] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.60 -> +1.40 -> +1.40 m, closest 1.04 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/on_4/sbt_c_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+[WARN] [1796877011.471107912] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_acute_wide_defend_1           ok (not armed)     trigger False gap +1.60 -> +3.40 -> +3.40 m, closest 1.55 m, contacts 0/0
+[WARN] [1796877049.184796286] [rcl]: Found remap rule 'h2h_pass:=true'. This syntax is deprecated. Use '--ros-args --remap h2h_pass:=true' instead.
+sbt_c_v6_square_mid_defend_1           ok (not armed)     trigger False gap +1.60 -> +2.30 -> +2.60 m, closest 1.02 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/off_4/sbt_c_results.json
+ALL DONE

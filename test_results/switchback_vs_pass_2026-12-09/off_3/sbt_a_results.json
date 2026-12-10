@@ -1,0 +1,115 @@
+[
+ {
+  "track": "sbt_a",
+  "corner": "tight_wide",
+  "opp": "defend",
+  "finished": true,
+  "contacts": [
+   {
+    "car": "ego_racecar",
+    "s": 24.900000000000002,
+    "v": 4.49
+   },
+   {
+    "car": "opp_racecar",
+    "s": 25.200000000000003,
+    "v": 4.23
+   },
+   {
+    "car": "ego_racecar",
+    "s": 25.1,
+    "v": 4.58
+   },
+   {
+    "car": "opp_racecar",
+    "s": 25.3,
+    "v": 4.07
+   }
+  ],
+  "ego_collisions": 2,
+  "opp_collisions": 2,
+  "gap_decide": 1.4,
+  "v_decide": 4.59,
+  "v_opp_decide": 4.27,
+  "gap_corner_end": -2.4,
+  "gap_final": -4.0,
+  "min_dist": 0.35,
+  "overtook": true,
+  "run_time": 20.6,
+  "passed_after_apex": 3.6,
+  "triggered": false,
+  "sb_from": null,
+  "sb_to": null,
+  "states": [
+   "FREE",
+   "FOLLOW",
+   "PASS",
+   "FREE"
+  ],
+  "events": [
+   "FOLLOW too slow (dv 0.4 m/s)",
+   "FOLLOW no stretch (left: too short to finish, right: room 0.34 m)",
+   "PASS right: gap +1.8 m, dv 1.0 m/s, room 0.78 m, opens in 0.0 m",
+   "FREE"
+  ],
+  "given_up": false,
+  "log_rows": 2354,
+  "v_max": 5.0,
+  "tag": "sbt_a_v5_tight_wide_defend_1",
+  "gain_model": 1.94,
+  "armed": false,
+  "verdict": "FAIL"
+ },
+ {
+  "track": "sbt_a",
+  "corner": "tight_wide",
+  "opp": "defend",
+  "finished": true,
+  "contacts": [],
+  "ego_collisions": 0,
+  "opp_collisions": 0,
+  "gap_decide": 2.1,
+  "v_decide": 5.48,
+  "v_opp_decide": 5.18,
+  "gap_corner_end": 2.3,
+  "gap_final": 2.4,
+  "min_dist": 1.57,
+  "overtook": false,
+  "run_time": 20.2,
+  "triggered": false,
+  "sb_from": null,
+  "sb_to": null,
+  "states": [
+   "FREE",
+   "FOLLOW",
+   "PASS",
+   "FOLLOW",
+   "PASS",
+   "FOLLOW",
+   "PASS",
+   "FOLLOW"
+  ],
+  "events": [
+   "FOLLOW too slow (dv 0.5 m/s)",
+   "PASS right: gap +1.7 m, dv 0.8 m/s, room 0.79 m, opens in 0.7 m",
+   "FOLLOW pass given up: not getting alongside (dv 0.2 m/s), gap +2.3 m",
+   "FOLLOW too slow (dv 0.2 m/s)",
+   "PASS right: gap +1.8 m, dv 0.5 m/s, room 1.04 m, opens in 0.0 m",
+   "FOLLOW pass given up: not getting alongside (dv 0.3 m/s), gap +2.1 m",
+   "FOLLOW too slow (dv 0.3 m/s)",
+   "FOLLOW no stretch (left: room 0.28 m, right: room 0.23 m)",
+   "FOLLOW too slow (dv 0.5 m/s)",
+   "FOLLOW no stretch (left: room 0.31 m, right: room 0.15 m)",
+   "PASS right: gap +2.0 m, dv 1.1 m/s, room 0.78 m, opens in 0.0 m",
+   "FOLLOW pass given up: not getting alongside (dv 0.1 m/s), gap +2.4 m",
+   "FOLLOW too slow (dv 0.1 m/s)"
+  ],
+  "given_up": false,
+  "log_rows": 2572,
+  "v_max": 6.0,
+  "tag": "sbt_a_v6_tight_wide_defend_1",
+  "gain_model": 2.37,
+  "armed": false,
+  "verdict": "ok (not armed)"
+ }
+]

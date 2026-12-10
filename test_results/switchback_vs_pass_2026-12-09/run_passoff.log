@@ -1,0 +1,53 @@
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.40 -> +0.30 -> +1.20 m, closest 0.48 m, contacts 0/0
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_a_v6_tight_wide_defend_1           ok                 trigger True  gap +2.00 -> -1.50 -> -3.30 m, closest 0.49 m, contacts 0/0, in front +5.8 m after the apex
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_1/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.90 -> +1.90 m, closest 1.54 m, contacts 0/0
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.50 -> +1.40 -> +1.50 m, closest 1.43 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_1/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.40 -> +0.30 -> +1.20 m, closest 0.53 m, contacts 0/0
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_a_v6_tight_wide_defend_1           ok                 trigger True  gap +1.80 -> -1.30 -> -2.10 m, closest 0.47 m, contacts 0/0, in front +6.0 m after the apex
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_2/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.70 -> +1.70 m, closest 1.60 m, contacts 0/0
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.50 -> +1.30 -> +1.30 m, closest 1.38 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_2/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.50 -> +0.30 -> +1.10 m, closest 0.56 m, contacts 0/0
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_a_v6_tight_wide_defend_1           ok                 trigger True  gap +1.90 -> -1.10 -> -1.60 m, closest 0.53 m, contacts 0/0, in front +6.2 m after the apex
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_3/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +1.60 -> +1.90 -> +1.90 m, closest 1.55 m, contacts 0/0
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.40 -> +1.30 -> +1.30 m, closest 1.39 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_3/sbt_c_results.json
+sbt_a_v5: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 5.0 m/s
+sbt_a_v5_tight_wide_defend_1           not past           trigger True  gap +1.40 -> +0.30 -> +1.20 m, closest 0.59 m, contacts 0/0
+sbt_a_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_a_v6_tight_wide_defend_1           ok                 trigger True  gap +1.90 -> -1.30 -> -2.50 m, closest 0.52 m, contacts 0/0, in front +5.8 m after the apex
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_4/sbt_a_results.json
+sbt_c_v6: both cars at a_lat 4.3, a_lon 2.5 m/s^2, v_max 6.0 m/s
+sbt_c_v6_acute_wide_defend_1           not past           trigger True  gap +2.00 -> +3.00 -> +3.00 m, closest 1.53 m, contacts 0/0
+sbt_c_v6_square_mid_defend_1           not past           trigger True  gap +1.50 -> +1.40 -> +1.50 m, closest 1.44 m, contacts 0/0
+
+(gap = opponent minus ego along the raceline: + = the ego is behind; at the decision -> where the lines rejoin -> 8 m later)
+results: src/lab8/test_results/switchback_vs_pass_2026-12-09/passoff_on_4/sbt_c_results.json
+ALL DONE
