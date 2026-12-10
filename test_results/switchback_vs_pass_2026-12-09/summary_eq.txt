@@ -1,0 +1,11 @@
+gap 8 m after the corner [m], + = the attacker ahead (as on the slide); ordinary pass ON in both arms
+Track A, tight, 5 m/s    switchback on               n 4  gaps -2.2 -1.4 -1.4 -1.4  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 3/4  contacts 0  states FOLLOW,FREE,PASS,SWITCHBACK
+Track A, tight, 5 m/s    baseline (switchback off)   n 4  gaps -2.2 -2.2 -2.2 -2.2  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE
+Track A, tight, 6 m/s    switchback on               n 4  gaps -2.7 -2.7 -2.6 -2.6  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE,PASS
+Track A, tight, 6 m/s    baseline (switchback off)   n 4  gaps -2.5 -2.6 -2.4 -2.6  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE,PASS
+Track C, acute, 6 m/s    switchback on               n 4  gaps -4.2 -4.3 -4.3 -4.1  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE,PASS
+Track C, acute, 6 m/s    baseline (switchback off)   n 4  gaps -4.3 -4.2 -4.3 -4.3  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE,PASS
+Track C, square, 6 m/s   switchback on               n 4  gaps -1.2 -1.4 -1.2 -1.4  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 4/4  contacts 0  states FOLLOW,FREE,PASS,SWITCHBACK
+Track C, square, 6 m/s   baseline (switchback off)   n 4  gaps -2.0 -2.1 -2.2 -2.1  | in front 0/4 (in the corner 0, on the straight 0)  switchback started 0/4  contacts 0  states FOLLOW,FREE,PASS
+TOTAL switchback on  : in front 0/16 (in the corner 0, on the straight 0), runs with contact 0, in front without contact 0/16
+TOTAL baseline       : in front 0/16 (in the corner 0, on the straight 0), runs with contact 0, in front without contact 0/16

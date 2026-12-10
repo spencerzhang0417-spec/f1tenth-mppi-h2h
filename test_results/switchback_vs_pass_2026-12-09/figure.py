@@ -9,6 +9,7 @@ Gap as on the slide: + = the ego (attacker) ahead, 8 m after the corner's lines 
 import glob
 import json
 import os
+import sys
 
 import matplotlib
 matplotlib.use('Agg')
@@ -20,12 +21,13 @@ CASES = [('sbt_a', 5.0, 'tight_wide', 'Track A, tight, 5 m/s'),
          ('sbt_c', 6.0, 'acute_wide', 'Track C, acute, 6 m/s'),
          ('sbt_c', 6.0, 'square_mid', 'Track C, square, 6 m/s')]
 CAR = 0.58
+PRE = sys.argv[1] if len(sys.argv) > 1 else ''   # 'eq_': the runs with equal straights (run_equal.sh)
 XMIN, XMAX = -6.5, 6.5
 
 
 def load(arm):
     rows = []
-    for f in sorted(glob.glob(os.path.join(HERE, f'{arm}_*', '*_results.json'))):
+    for f in sorted(glob.glob(os.path.join(HERE, f'{PRE}{arm}_*', '*_results.json'))):
         rows += json.load(open(f))
     return rows
 
@@ -69,14 +71,14 @@ def main():
         n, f, fc, h, cl = tot[arm]
         lines.append(f'TOTAL {name:15s}: in front {f}/{n} (in the corner {fc}, on the straight {f - fc}), runs with contact {h}, '
                      f'in front without contact {cl}/{n}')
-    open(os.path.join(HERE, 'summary.txt'), 'w').write('\n'.join(lines) + '\n')
+    open(os.path.join(HERE, f'summary{"_" + PRE.rstrip("_") if PRE else ""}.txt'), 'w').write('\n'.join(lines) + '\n')
     print('\n'.join(lines))
 
     # ---- the figure, laid out as the slide's
     ink, ink2, grid = '#1f1f1d', '#5c5b55', '#dddcd5'
     c_on, c_off = '#2a78d6', '#8a8980'
     fig, ax = plt.subplots(figsize=(8.0, 3.9), dpi=200)
-    hollow = False
+    hollow = crossed = False
     for i, (tr, v, c, label) in enumerate(CASES):
         y = len(CASES) - 1 - i
         for arm, col, dy in (('on', c_on, 0.14), ('off', c_off, -0.14)):
@@ -89,6 +91,7 @@ def main():
                 if xc != x:   # off the scale: at the edge, with its value
                     ax.annotate(f'{x:+.0f} m', (xc, yy), xytext=(-4 if x > 0 else 4, 7), textcoords='offset points',
                                 ha='right' if x > 0 else 'left', fontsize=7.5, color=ink2)
+                crossed = crossed or hit
                 if hit:
                     ax.scatter([xc], [yy], s=52, marker='x', color=col, linewidth=2.0, zorder=3)
                 else:
@@ -114,15 +117,17 @@ def main():
                     label=f'switchback on: {cl_on}/{n_on} in front, no contact'),
          plt.Line2D([], [], marker='o', linestyle='', markerfacecolor=c_off, markeredgecolor=c_off, markersize=7,
                     label=f'baseline, switchback off: {cl_off}/{n_off} in front, no contact'),
-         plt.Line2D([], [], marker='x', linestyle='', color=ink2, markersize=7, markeredgewidth=2.0,
-                    label='x: run with car-to-car contact')]
+         ]
+    if crossed:
+        h.append(plt.Line2D([], [], marker='x', linestyle='', color=ink2, markersize=7, markeredgewidth=2.0,
+                            label='x: run with car-to-car contact'))
     if hollow:
         h.append(plt.Line2D([], [], marker='o', linestyle='', markerfacecolor='none', markeredgecolor=ink2, markersize=7,
                             label='hollow: in front by the ordinary pass on the straight'))
     ax.legend(handles=h, loc='upper center', bbox_to_anchor=(0.45, -0.2), ncol=2, frameon=False, fontsize=8.5,
               labelcolor=ink)
     fig.tight_layout()
-    out = os.path.join(HERE, 'switchback_vs_baseline.png')
+    out = os.path.join(HERE, f'switchback_vs_baseline{"_" + PRE.rstrip("_") if PRE else ""}.png')
     fig.savefig(out, facecolor='white')
     print(out)
 

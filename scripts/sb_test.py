@@ -69,7 +69,8 @@ def run_case(track, corner, opp, args, tag, extra):
         cmd += ['opp_speed_scale_set:=true', f'opp_speed_scale:={args.opp_pace}']
     if args.opp_straight < 1.0:
         # until where a car on the defender's line starts to brake for the corner
-        cmd.append(f'opp_slow_zone:={start_s:.1f},{(corner["s_apex"] - 9.0) % L:.1f},{args.opp_straight}')
+        end = corner['s_decide'][0] if args.opp_straight_until == 'decide' else corner['s_apex'] - float(args.opp_straight_until)
+        cmd.append(f'opp_slow_zone:={start_s:.1f},{end % L:.1f},{args.opp_straight}')
     # both cars at the pace the lines were made for
     lim = args.limits
     cmd.append('car_params:=' + json.dumps(dict(a_lat=lim['a_lat'], a_lon=lim['a_lon'], v_min=lim['v_min'],
@@ -201,6 +202,11 @@ def main():
     ap.add_argument('--opp-params', default='', help='json: node parameters for the car ahead only, e.g. {"a_lat": 9.0}')
     ap.add_argument('--opp-straight', type=float, default=0.85,
                     help="the car ahead drives the approach straight at this fraction of its speed (1 = equal everywhere)")
+    ap.add_argument('--opp-straight-until', default='9.0',
+                    help="where the car ahead's slower straight ends: this many m before the apex (default 9: where a car\n"
+                         "on the defender's line starts to brake), or 'decide': where the decision stretch starts. With\n"
+                         "'decide' both cars are at the same speed from there on, through the braking and the corner,\n"
+                         "and the ego is at its following distance when the switchback is decided")
     ap.add_argument('--approach', type=float, default=13.0,
                     help='[m] start this far before the decision stretch (+ 3 m per m/s of top speed over 4)')
     ap.add_argument('--tail', type=float, default=8.0, help='[m] run on this far after the corner')
